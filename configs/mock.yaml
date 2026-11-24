@@ -1,0 +1,12 @@
+profile: mock
+data_root: null
+output_root: ../results/mock
+device: cpu
+checkpoints: null
+prompt_template: "a photo of a {label}"
+split_seed: 4776
+head_seed: 4777
+mask_seeds: [11, 22, 33]
+coverage: 1.0
+score: msp
+scope: global

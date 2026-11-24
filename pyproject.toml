@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nndl-final-project"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch==2.9.1",
+    "torchvision==0.24.1",
+    "open-clip-torch==3.2.0",
+    "pillow",
+    "numpy",
+    "scikit-learn",
+    "pyyaml",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["src", "src.*"]
+namespaces = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

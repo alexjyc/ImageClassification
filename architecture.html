@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Silent Failure Pipeline</title>
+<style>
+:root {
+  --bg: #fbfaf7; --surface: #ffffff; --surface-2: #f3f1ec; --text: #1d1d1b; --muted: #6a675f;
+  --line: #d9d5cc; --accent: #2f6db5; --accent-soft: #e3edf8; --train: #3d8b5a; --train-soft: #e4f2e8;
+  --warn: #b5562f; --warn-soft: #f8e9e1; --frozen: #6b5ca5; --frozen-soft: #ece8f6;
+  --mask-on: #2f6db5; --mask-off: #e6e2da;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161614; --surface: #1f1f1c; --surface-2: #2a2926; --text: #ecebe6; --muted: #a29f96;
+    --line: #3b3a35; --accent: #7fb0ea; --accent-soft: #1f2e40; --train: #7cc496; --train-soft: #1d3326;
+    --warn: #e79a76; --warn-soft: #3d261c; --frozen: #b3a6e6; --frozen-soft: #2a2540;
+    --mask-on: #7fb0ea; --mask-off: #34332e;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161614; --surface: #1f1f1c; --surface-2: #2a2926; --text: #ecebe6; --muted: #a29f96;
+  --line: #3b3a35; --accent: #7fb0ea; --accent-soft: #1f2e40; --train: #7cc496; --train-soft: #1d3326;
+  --warn: #e79a76; --warn-soft: #3d261c; --frozen: #b3a6e6; --frozen-soft: #2a2540;
+  --mask-on: #7fb0ea; --mask-off: #34332e;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 64px; }
+h1 { font-size: 1.7rem; line-height: 1.25; margin: 0 0 6px; }
+h2 { font-size: 1.15rem; margin: 44px 0 10px; }
+h3 { font-size: 0.95rem; margin: 0 0 6px; }
+p { margin: 0 0 10px; }
+.sub { color: var(--muted); margin-bottom: 18px; }
+code, .m { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+.grid { display: grid; gap: 12px; }
+.g2 { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.g3 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.rq { border-left: 3px solid var(--accent); }
+.tag { display: inline-block; font-size: 0.75rem; padding: 1px 8px; border-radius: 99px; margin-right: 4px;
+  background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); }
+.tag.prop { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+.diagram { overflow: hidden; }
+.diagram svg { width: 100%; height: auto; display: block; }
+svg text { fill: var(--text); font-family: inherit; }
+svg .t-muted { fill: var(--muted); }
+svg .box { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+svg .box-train { fill: var(--train-soft); stroke: var(--train); }
+svg .box-frozen { fill: var(--frozen-soft); stroke: var(--frozen); }
+svg .box-eval { fill: var(--accent-soft); stroke: var(--accent); }
+svg .box-warn { fill: var(--warn-soft); stroke: var(--warn); }
+svg .arrow { stroke: var(--muted); stroke-width: 1.5; fill: none; marker-end: url(#ah); }
+svg .arrow-dash { stroke-dasharray: 5 4; }
+svg #ah path { fill: var(--muted); }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 0.85rem; color: var(--muted); margin-top: 10px; }
+.sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 5px; border: 1px solid; }
+table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; }
+.tablewrap { overflow-x: auto; }
+.masks { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start; }
+.mask { text-align: center; }
+.mask .cells { display: grid; grid-template-columns: repeat(14, 1fr); gap: 1px; width: 168px; height: 168px; }
+.mask .cells span { background: var(--mask-off); border-radius: 1px; }
+.mask .cells span.on { background: var(--mask-on); }
+.mask .cells span.new { background: var(--mask-on); opacity: 0.55; }
+.mask .lbl { font-size: 0.85rem; color: var(--muted); margin-top: 6px; }
+button { font: inherit; font-size: 0.85rem; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--text); cursor: pointer; }
+button:hover { border-color: var(--accent); }
+ol.inv { padding-left: 20px; margin: 0; }
+ol.inv li { margin-bottom: 6px; }
+.formula { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; background: var(--surface-2);
+  padding: 8px 10px; border-radius: 6px; margin: 6px 0; overflow-x: auto; white-space: nowrap; }
+.note { font-size: 0.85rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>More Evidence, More Confidently Wrong?</h1>
+  <p class="sub">Open-set classification at the superclass and subclass levels, with controlled coverage experiments on unseen subclasses of seen superclasses. Based on the NNDL project proposal (Go &amp; Jeon).</p>
+
+  <div class="grid g2">
+    <div class="card rq"><h3>RQ1 · Coverage</h3><p>Among images from seen superclasses, does revealing more patches (ρ = 0.25 → 0.5 → 1.0) increase silent failures on unseen subclasses?</p></div>
+    <div class="card rq"><h3>RQ2 · Scoring scope</h3><p>Does scoring subclass novelty within the best known superclass ŝ<sub>K</sub> reduce silent failures compared with scoring over all known subclasses?</p></div>
+  </div>
+
+  <h2>Data flow</h2>
+  <div class="card diagram">
+    <svg viewBox="0 0 980 470" role="img" aria-label="Train heads once on full known-class images with a frozen backbone. Evaluate at nested coverages with fixed classifiers. Choose the best known superclass and score superclass and subclass novelty. Set hard thresholds on matched known validation scores. Apply the thresholds to raw scores for research SFR and parent-first hard decisions. The full-view competition evaluation uses separate novelty probability calibration.">
+      <defs>
+        <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
+      </defs>
+
+      <text x="20" y="24" class="t-muted" font-size="12" font-weight="600" letter-spacing="0.06em">TRAINING (ONCE, ρ = 1.0)</text>
+      <rect class="box box-train" x="20" y="38" width="165" height="66" rx="8"/>
+      <text x="102" y="64" text-anchor="middle" font-size="14" font-weight="600">Known-subclass</text>
+      <text x="102" y="84" text-anchor="middle" font-size="12" class="t-muted">train images, full view</text>
+
+      <rect class="box box-frozen" x="215" y="38" width="165" height="66" rx="8"/>
+      <text x="297" y="64" text-anchor="middle" font-size="14" font-weight="600">Frozen backbone f<tspan font-size="10" dy="3">θ</tspan></text>
+      <text x="297" y="84" text-anchor="middle" font-size="12" class="t-muted">ViT-B/16 · CLIP ViT-B/16</text>
+
+      <rect class="box" x="410" y="38" width="165" height="66" rx="8"/>
+      <text x="492" y="64" text-anchor="middle" font-size="14" font-weight="600">Features z = f<tspan font-size="10" dy="3">θ</tspan><tspan dy="-3">(x)</tspan></text>
+      <text x="492" y="84" text-anchor="middle" font-size="12" class="t-muted">cached (proposed)</text>
+
+      <rect class="box box-train" x="605" y="38" width="165" height="66" rx="8"/>
+      <text x="687" y="64" text-anchor="middle" font-size="14" font-weight="600">Train heads</text>
+      <text x="687" y="84" text-anchor="middle" font-size="12" class="t-muted">flat · hierarchical</text>
+
+      <rect class="box box-frozen" x="800" y="38" width="160" height="66" rx="8"/>
+      <text x="880" y="64" text-anchor="middle" font-size="14" font-weight="600">CLIP text encoder</text>
+      <text x="880" y="84" text-anchor="middle" font-size="12" class="t-muted">subclass prompts · frozen</text>
+
+      <path class="arrow" d="M185,71 L213,71"/>
+      <path class="arrow" d="M380,71 L408,71"/>
+      <path class="arrow" d="M575,71 L603,71"/>
+
+      <text x="20" y="164" class="t-muted" font-size="12" font-weight="600" letter-spacing="0.06em">INFERENCE (PAIRED MASKS AT ρ &lt; 1, FULL VIEW AT ρ = 1)</text>
+      <rect class="box box-eval" x="20" y="178" width="165" height="118" rx="8"/>
+      <text x="102" y="204" text-anchor="middle" font-size="14" font-weight="600">Eval images</text>
+      <text x="102" y="228" text-anchor="middle" font-size="12">known val <tspan class="t-muted">(calibration)</tspan></text>
+      <text x="102" y="250" text-anchor="middle" font-size="12">test · seen superclass</text>
+      <text x="102" y="272" text-anchor="middle" font-size="12">test · unseen superclass</text>
+
+      <rect class="box box-eval" x="215" y="178" width="165" height="118" rx="8"/>
+      <text x="297" y="204" text-anchor="middle" font-size="14" font-weight="600">Nested patch mask</text>
+      <text x="297" y="228" text-anchor="middle" font-size="12">ρ ∈ {0.25, 0.5, 1.0}</text>
+      <text x="297" y="250" text-anchor="middle" font-size="12" class="t-muted">fixed seeds</text>
+      <text x="297" y="272" text-anchor="middle" font-size="12" class="t-muted">0.25 ⊂ 0.5 ⊂ 1.0</text>
+
+      <rect class="box box-frozen" x="410" y="178" width="165" height="118" rx="8"/>
+      <text x="492" y="204" text-anchor="middle" font-size="14" font-weight="600">Same frozen</text>
+      <text x="492" y="224" text-anchor="middle" font-size="14" font-weight="600">backbone</text>
+      <text x="492" y="250" text-anchor="middle" font-size="12" class="t-muted">ViT-B/16</text>
+      <text x="492" y="270" text-anchor="middle" font-size="12" class="t-muted">CLIP ViT-B/16</text>
+
+      <rect class="box" x="605" y="178" width="165" height="118" rx="8"/>
+      <text x="687" y="204" text-anchor="middle" font-size="14" font-weight="600">Fixed classifier</text>
+      <text x="687" y="228" text-anchor="middle" font-size="12">flat linear</text>
+      <text x="687" y="250" text-anchor="middle" font-size="12">hierarchical</text>
+      <text x="687" y="272" text-anchor="middle" font-size="12">CLIP zero-shot</text>
+
+      <rect class="box" x="800" y="178" width="160" height="118" rx="8"/>
+      <text x="880" y="204" text-anchor="middle" font-size="14" font-weight="600">Route and score</text>
+      <text x="880" y="228" text-anchor="middle" font-size="12">best known parent ŝ<tspan baseline-shift="sub" font-size="9">K</tspan></text>
+      <text x="880" y="250" text-anchor="middle" font-size="12">parent novelty · MSP</text>
+      <text x="880" y="272" text-anchor="middle" font-size="12">child novelty · MSP / energy</text>
+
+      <path class="arrow" d="M185,237 L213,237"/>
+      <path class="arrow" d="M380,237 L408,237"/>
+      <path class="arrow" d="M575,237 L603,237"/>
+      <path class="arrow" d="M770,237 L798,237"/>
+
+      <path class="arrow arrow-dash" d="M687,104 L687,176"/>
+      <text x="694" y="146" font-size="11" class="t-muted">weights fixed</text>
+      <path class="arrow arrow-dash" d="M860,104 L740,176"/>
+      <text x="812" y="138" font-size="11" class="t-muted">text emb.</text>
+
+      <rect class="box box-warn" x="20" y="360" width="215" height="84" rx="8"/>
+      <text x="127" y="388" text-anchor="middle" font-size="14" font-weight="600">Research metrics</text>
+      <text x="127" y="410" text-anchor="middle" font-size="12">subclass SFR · AUROC</text>
+      <text x="127" y="430" text-anchor="middle" font-size="12" class="t-muted">superclass novelty separately</text>
+
+      <rect class="box box-warn" x="265" y="360" width="205" height="84" rx="8"/>
+      <text x="367" y="388" text-anchor="middle" font-size="14" font-weight="600">Calibrate hard thresholds</text>
+      <text x="367" y="410" text-anchor="middle" font-size="12">95% known acceptance target</text>
+      <text x="367" y="430" text-anchor="middle" font-size="12" class="t-muted">matched configuration, ρ and seed</text>
+
+      <rect class="box box-warn" x="500" y="360" width="215" height="84" rx="8"/>
+      <text x="607" y="388" text-anchor="middle" font-size="14" font-weight="600">Hard predictions</text>
+      <text x="607" y="410" text-anchor="middle" font-size="12">parent gate → child gate</text>
+      <text x="607" y="430" text-anchor="middle" font-size="12" class="t-muted">choose child within accepted parent</text>
+
+      <rect class="box box-warn" x="745" y="360" width="215" height="84" rx="8"/>
+      <text x="852" y="388" text-anchor="middle" font-size="14" font-weight="600">Competition probabilities</text>
+      <text x="852" y="410" text-anchor="middle" font-size="12">calibrate novel class probabilities</text>
+      <text x="852" y="430" text-anchor="middle" font-size="12" class="t-muted">accuracy · cross-entropy</text>
+
+      <path class="arrow" d="M816,296 V310 H127 V358"/>
+      <text x="135" y="342" font-size="11" class="t-muted">test scores</text>
+      <path class="arrow" d="M849,296 V325 H367 V358"/>
+      <text x="375" y="348" font-size="11" class="t-muted">known val scores</text>
+      <path class="arrow" d="M883,296 V340 H607 V358"/>
+      <text x="615" y="353" font-size="11" class="t-muted">test scores</text>
+      <path class="arrow" d="M918,296 V358"/>
+      <text x="926" y="333" font-size="11" class="t-muted">full view</text>
+      <path class="arrow" d="M265,402 H237"/>
+      <path class="arrow" d="M470,402 H498"/>
+      <text x="250" y="394" text-anchor="middle" font-size="11" class="t-muted">τ</text>
+      <text x="485" y="394" text-anchor="middle" font-size="11" class="t-muted">τ</text>
+    </svg>
+    <div class="legend">
+      <span><span class="sw" style="background:var(--train-soft);border-color:var(--train)"></span>trained</span>
+      <span><span class="sw" style="background:var(--frozen-soft);border-color:var(--frozen)"></span>frozen</span>
+      <span><span class="sw" style="background:var(--accent-soft);border-color:var(--accent)"></span>inference-time input</span>
+      <span><span class="sw" style="background:var(--warn-soft);border-color:var(--warn)"></span>thresholds and decisions</span>
+    </div>
+  </div>
+
+  <h2>Open-set cases</h2>
+  <div class="card tablewrap">
+    <table>
+      <tr><th>True superclass</th><th>True subclass</th><th>Target at each level</th></tr>
+      <tr><td>Seen</td><td>Seen</td><td>Known superclass and known subclass</td></tr>
+      <tr><td>Seen</td><td>Unseen</td><td>Known superclass and <span class="m">U<sub>C</sub></span></td></tr>
+      <tr><td>Unseen</td><td>Unseen by construction</td><td><span class="m">U<sub>S</sub></span> and <span class="m">U<sub>C</sub></span></td></tr>
+    </table>
+    <p class="note" style="margin-top:10px">The course mappings assign U<sub>S</sub> ID 3 and U<sub>C</sub> ID 87. Verify the submission format before export.</p>
+  </div>
+
+  <h2>Coverage masks (RQ1)</h2>
+  <div class="card">
+    <p>One deterministic patch permutation per (image ID, mask seed) reveals the first ⌈ρN⌉ patches. This pairs each image across coverages, backbones, classifiers and scoring scopes. The demo uses the 14 × 14 ViT-B/16 patch grid at 224 px <span class="tag prop">proposed</span>.</p>
+    <div class="masks" id="masks"></div>
+    <p style="margin-top:12px"><button id="reseed" type="button">New seed</button> <span class="note" id="seedlbl"></span></p>
+    <p class="note">Solid patches were visible at the previous ρ or belong to the first panel. Faded patches are newly revealed. At ρ = 1 all patches are visible for every seed, so full-view inference runs once. The coverage results describe behavior under patch occlusion.</p>
+  </div>
+
+  <h2>Novelty scores (RQ2)</h2>
+  <p>Choose the best known superclass <span class="m">ŝ<sub>K</sub> = argmax<sub>s</sub> p<sub>K</sub>(s|x)</span> first. The fixed superclass novelty baseline is <span class="m">u<sub>S</sub> = 1 − max<sub>s</sub> p<sub>K</sub>(s|x)</span>. Compare the subclass scores below using the same route and superclass gate.</p>
+  <div class="grid g2">
+    <div class="card">
+      <h3>MSP</h3>
+      <div class="formula">global · u<sub>C</sub> = 1 − max<sub>c∈C_K</sub> p<sub>K</sub>(c|x)</div>
+      <div class="formula">within ŝ<sub>K</sub> · u<sub>C</sub> = 1 − max<sub>c∈C(ŝ_K)</sub> p<sub>K</sub>(c|ŝ<sub>K</sub>,x)</div>
+      <p class="note">C<sub>K</sub> contains all known subclasses. C(s) contains the known subclasses of s. The within-parent score uses probabilities normalized over C(s).</p>
+    </div>
+    <div class="card">
+      <h3>Energy</h3>
+      <div class="formula">global · u<sub>C</sub> = −log Σ<sub>c∈C_K</sub> exp g<sub>c</sub>(x)</div>
+      <div class="formula">within ŝ<sub>K</sub> · u<sub>C</sub> = −log Σ<sub>c∈C(ŝ_K)</sub> exp g<sub>c</sub>(x)</div>
+      <p class="note"><span class="tag prop">proposed</span> Use one logit vector for both scopes. Center flat logits over all known subclasses. For the hierarchical head, center the superclass logits across known superclasses and each subclass block within its parent before adding parent and child logits. CLIP zero-shot uses its fixed-scale cosine logits. Restrict this vector to C(ŝ<sub>K</sub>) for the scoped score.</p>
+    </div>
+  </div>
+
+  <h2>Classifiers</h2>
+  <div class="grid g3">
+    <div class="card"><h3>Flat linear head</h3><p>Predict a softmax over known subclasses. Sum their probabilities for each superclass to obtain <span class="m">p<sub>K</sub>(s|x)</span>. Apply a stable softmax to the logits restricted to s to obtain <span class="m">p<sub>K</sub>(c|s,x)</span>.</p></div>
+    <div class="card"><h3>Hierarchical head</h3><p>Learn <span class="m">p<sub>K</sub>(s|x)</span> and <span class="m">p<sub>K</sub>(c|s,x)</span> with superclass and true-parent subclass cross-entropy. Multiply them to obtain the joint known-subclass probability <span class="m">p<sub>K</sub>(c|x)</span>.</p></div>
+    <div class="card"><h3>CLIP zero-shot</h3><p>Use text prompts over known subclass names and a softmax over their scores. Use the same superclass sums and stable within-parent softmax as the flat head.</p></div>
+  </div>
+
+  <h2>Hard decisions and research metrics</h2>
+  <div class="card">
+    <ol class="inv">
+      <li>If <span class="m">u<sub>S</sub> &gt; τ<sub>S</sub></span>, output <span class="m">(U<sub>S</sub>, U<sub>C</sub>)</span>.</li>
+      <li>Otherwise keep <span class="m">ŝ<sub>K</sub></span>. If <span class="m">u<sub>C</sub> &gt; τ<sub>C</sub></span>, output <span class="m">(ŝ<sub>K</sub>, U<sub>C</sub>)</span>.</li>
+      <li>Otherwise keep <span class="m">ŝ<sub>K</sub></span> and take the highest-probability known subclass within that superclass.</li>
+    </ol>
+    <p class="note" style="margin-top:10px">Set each threshold to the ⌈0.95n⌉-th smallest of n known-parent, known-child validation scores at the matched hold-out split, configuration, coverage and seed. Accept ties at the threshold, yielding at least 95% validation acceptance per gate. Two-gate acceptance can be lower. Share the superclass threshold across child scores and scopes with the backbone, classifier, hold-out split, coverage and seed held fixed.</p>
+  </div>
+  <div class="card tablewrap" style="margin-top:12px">
+    <table>
+      <tr><th>Research metric</th><th>Definition</th><th>Test population</th></tr>
+      <tr><td>Subclass SFR</td><td>Fraction with <span class="m">u<sub>C</sub> ≤ τ<sub>C</sub></span>, scored using ŝ<sub>K</sub> before superclass rejection</td><td>Seen superclass, unseen subclass</td></tr>
+      <tr><td>Subclass AUROC</td><td>Rank by <span class="m">u<sub>C</sub></span> before superclass rejection. Unseen subclasses are positive and seen subclasses are negative.</td><td>All true seen-superclass cases</td></tr>
+      <tr><td>Superclass novelty</td><td>Report superclass SFR and AUROC using <span class="m">u<sub>S</sub></span> and <span class="m">τ<sub>S</sub></span> for SFR</td><td>Unseen superclasses as positives, all true seen-superclass cases as negatives</td></tr>
+      <tr><td>Closed-set accuracy</td><td>Before rejection, check ŝ<sub>K</sub> and the known child chosen within ŝ<sub>K</sub></td><td>Superclass accuracy separately for seen and unseen subclasses of seen superclasses. Subclass accuracy for seen subclasses.</td></tr>
+    </table>
+    <p class="note" style="margin-top:10px">For RQ2, compare paired SFR on the same hold-out split at the same known acceptance target. AUROC complements the SFR comparison. Log attained known-validation acceptance per gate and qualify SFR comparisons across scopes or coverages when the attained rates differ. Record cohort counts and omit estimates that lack a required cohort.</p>
+  </div>
+
+  <h2>Competition probabilities and metrics</h2>
+  <div class="card">
+    <p>Use full, unmasked images (ρ = 1) for the primary competition evaluation. Hard thresholds target known acceptance. Cross-entropy uses a probability vector at each level. The proposed design calibrates the novel class probabilities used in those vectors.</p>
+    <p>Let <span class="m">q<sub>S</sub></span> be the probability that the superclass is novel, and <span class="m">q<sub>C</sub>(s)</span> the probability that the subclass is novel given that the true superclass is the known class s. For scoped probability calibration, score each candidate s within its own subclass set. The global score can be shared across candidates.</p>
+    <div class="formula">P(s) = (1 − q<sub>S</sub>) p<sub>K</sub>(s|x) &nbsp;·&nbsp; P(U<sub>S</sub>) = q<sub>S</sub></div>
+    <div class="formula">P(c) = P(s(c)) (1 − q<sub>C</sub>(s(c))) p<sub>K</sub>(c|s(c),x)</div>
+    <div class="formula">P(U<sub>C</sub>) = q<sub>S</sub> + Σ<sub>s</sub> P(s) q<sub>C</sub>(s)</div>
+    <p class="note">The internal collapsed subclass label receives mass from novel superclasses and novel subclasses under known superclasses.</p>
+    <p>Where the competition permits it, build full-view proxy development folds from the full three-superclass labeled training pool. Each fold holds out one superclass and selected subclasses in the two retained superclasses. Fit probability calibration on out-of-fit scores. Exclude held-out labels from each fold’s head training and CLIP prompts, and keep all official test images outside fitting. The final model routes among three known superclasses, so report the calibration transfer limitation.</p>
+    <p class="note">If a superclass branch’s subclass calibrator lacks either the seen or unseen proxy subclass outcome, pool across retained superclasses at the same score and scope. If a required calibrator still lacks either outcome, metrics that depend on its probabilities are unavailable.</p>
+  </div>
+  <div class="card tablewrap" style="margin-top:12px">
+    <table>
+      <tr><th>Level</th><th>Competition metrics</th><th>Probability vector</th></tr>
+      <tr><td>Superclass</td><td>Overall, seen, and unseen accuracy. Overall categorical cross-entropy.</td><td>4 entries · novel ID 3</td></tr>
+      <tr><td>Subclass</td><td>Overall, seen, and unseen accuracy. Overall categorical cross-entropy.</td><td>88 entries · novel ID 87</td></tr>
+    </table>
+    <p class="note" style="margin-top:10px">Verify the official scorer’s expected image IDs, probability format and order, averaging, and hard-label derivation. A probability-only scorer may select superclass and subclass labels independently. The hard decisions above are internally consistent.</p>
+  </div>
+
+  <h2>Experiment order</h2>
+  <div class="card">
+    <ol class="inv">
+      <li><strong>Small mock test.</strong> Use a deterministic CPU fixture with all three cases to verify the shared pipeline, then run a small smoke test with real course images and the pretrained wrappers.</li>
+      <li><strong>Course subclass research.</strong> Retain bird, dog, and reptile. Hold out selected subclasses within each for RQ1 and RQ2. Reserve known validation and labeled seen-subclass evaluation images from the retained classes.</li>
+      <li><strong>Course superclass research.</strong> Rotate the held-out superclass across all three. Use cases A and B from the two retained superclasses and case C from the held-out one. Run the five classifier setups at full coverage for superclass novelty. Use separate full-pool proxy folds for competition probability calibration.</li>
+      <li><strong>Competition.</strong> Fit on all seen labels with known validation reserved and infer on the unlabeled test archive at full coverage. Use archive image IDs for inference and verify the live scorer contract before export.</li>
+    </ol>
+    <p class="note" style="margin-top:10px">See <a href="tasks.md">the implementation checklist</a> for dependencies and acceptance checks.</p>
+  </div>
+
+  <h2>Experiment grid</h2>
+  <div class="card tablewrap">
+    <table>
+      <tr><th>Factor</th><th>Levels</th><th>Comparison</th></tr>
+      <tr><td>Backbone</td><td>supervised ImageNet ViT-B/16 · CLIP ViT-B/16</td><td>pretrained backbones with different training data and objectives</td></tr>
+      <tr><td>Classifier</td><td>flat · hierarchical (both) · zero-shot (CLIP)</td><td>classification structure</td></tr>
+      <tr><td>Subclass score</td><td>MSP · energy</td><td>subclass novelty scoring</td></tr>
+      <tr><td>Subclass scope</td><td>global · within ŝ<sub>K</sub></td><td>RQ2</td></tr>
+      <tr><td>Coverage ρ</td><td>0.25 · 0.5 · 1.0</td><td>RQ1</td></tr>
+      <tr><td>Mask seed</td><td>several fixed seeds</td><td>robustness to patch choice</td></tr>
+    </table>
+    <p class="note" style="margin-top:10px">The subclass research grid has 5 classifier setups × 4 score/scope combinations. Each subclass hold-out split yields 40 masked cells per seed plus 20 seed-independent full-view cells. Hold the superclass gate fixed across the subclass score and scope comparisons. Each superclass rotation has five full-view parent-only evaluations.</p>
+    <p><strong>Course images.</strong> Resize the 64 × 64 RGB inputs to 224 × 224 before masking. Use the source partition and filename together as the stable image ID. Reserve nonempty known validation before fitting. Check held-out class overlap with backbone pretraining labels where feasible.</p>
+  </div>
+
+  <h2>Invariants</h2>
+  <div class="card">
+    <ol class="inv">
+      <li>Backbones frozen; only heads train.</li>
+      <li>Heads trained once on full images; never retrained per ρ.</li>
+      <li>Use the same nested masking procedure on known validation and all test groups.</li>
+      <li>Fit hard thresholds on known validation only. Fit probability calibrators on approved development data. Reserve every official evaluation example for evaluation.</li>
+      <li>Exclude final novel classes and examples from fitting and zero-shot prompts.</li>
+      <li>Reuse only the coverage idea from the prior CS 4995 project.</li>
+    </ol>
+  </div>
+
+  <h2>Planned modules</h2>
+  <div class="card tablewrap">
+    <table>
+      <tr><th>Module</th><th>Responsibility</th></tr>
+      <tr><td class="m">src/data/</td><td>Course loader, class hierarchy, and local research and calibration manifests</td></tr>
+      <tr><td class="m">src/masking.py</td><td>Nested patch masks via per-(image, seed) permutation</td></tr>
+      <tr><td class="m">src/backbones.py</td><td>Frozen ViT / CLIP wrappers</td></tr>
+      <tr><td class="m">src/features.py</td><td>Cache by dataset, partition and split identity, backbone checkpoint, preprocessing, coverage and effective mask seed</td></tr>
+      <tr><td class="m">src/heads.py</td><td>Flat, hierarchical, CLIP zero-shot</td></tr>
+      <tr><td class="m">src/scores.py</td><td>Superclass MSP and subclass MSP / energy × global / within ŝ<sub>K</sub></td></tr>
+      <tr><td class="m">src/calibrate.py</td><td>Known-only hard thresholds and development-fold probability calibration</td></tr>
+      <tr><td class="m">src/metrics.py</td><td>Subclass research SFR and AUROC, superclass novelty metrics, competition accuracy and cross-entropy</td></tr>
+      <tr><td class="m">src/competition.py</td><td>Full-view prediction validation and submission adapter</td></tr>
+      <tr><td class="m">src/run.py</td><td>Mock and course workflow entry point, writes one CSV row per research configuration</td></tr>
+    </table>
+  </div>
+</main>
+<script>
+(function () {
+  var N = 196, levels = [0.25, 0.5, 1.0];
+  function rng(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; var t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function perm(seed) { var r = rng(seed), p = []; for (var i = 0; i < N; i++) p.push(i);
+    for (var j = N - 1; j > 0; j--) { var k = Math.floor(r() * (j + 1)); var t = p[j]; p[j] = p[k]; p[k] = t; } return p; }
+  var seed = 0;
+  function render() {
+    var p = perm(seed + 1), host = document.getElementById('masks'); host.innerHTML = '';
+    var prev = 0;
+    levels.forEach(function (rho) {
+      var n = Math.ceil(rho * N), rank = new Array(N);
+      p.forEach(function (idx, i) { rank[idx] = i; });
+      var wrap = document.createElement('div'); wrap.className = 'mask';
+      var cells = document.createElement('div'); cells.className = 'cells';
+      for (var i = 0; i < N; i++) { var s = document.createElement('span');
+        if (rank[i] < prev) s.className = 'on'; else if (rank[i] < n) s.className = prev ? 'new' : 'on';
+        cells.appendChild(s); }
+      var lbl = document.createElement('div'); lbl.className = 'lbl';
+      lbl.textContent = 'ρ = ' + (rho === 1 ? '1.0' : rho) + ' · ' + n + ' / ' + N + ' patches';
+      wrap.appendChild(cells); wrap.appendChild(lbl); host.appendChild(wrap); prev = n;
+    });
+    document.getElementById('seedlbl').textContent = 'mask seed ' + seed;
+  }
+  document.getElementById('reseed').addEventListener('click', function () { seed++; render(); });
+  render();
+})();
+</script>
+</body>
+</html>

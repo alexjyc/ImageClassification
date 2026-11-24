@@ -1,0 +1,15 @@
+profile: research-child
+data_root: ../data
+output_root: ../results/course
+device: cpu
+checkpoints:
+  supervised_vit: IMAGENET1K_V1
+  clip_model: ViT-B-16
+  clip_pretrained: openai
+prompt_template: "a photo of a {label}"
+split_seed: 4776
+head_seed: 4777
+mask_seeds: [11, 22, 33]
+coverage: 1.0
+score: msp
+scope: global
