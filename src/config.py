@@ -5,6 +5,7 @@ import yaml
 
 
 PROFILES = ("mock", "research-child", "research-parent", "competition-dev", "competition")
+DEFAULT_FEATURE_BATCH_SIZE = 16
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,7 @@ class RunConfig:
     coverage: float
     score: str
     scope: str
+    feature_batch_size: int = DEFAULT_FEATURE_BATCH_SIZE
 
     def __post_init__(self) -> None:
         if self.profile not in PROFILES:
@@ -46,6 +48,8 @@ class RunConfig:
             raise ValueError(f"Unsupported scope: {self.scope!r}")
         if not self.mask_seeds or any(type(seed) is not int for seed in self.mask_seeds):
             raise ValueError("mask_seeds must be a nonempty sequence of integers")
+        if type(self.feature_batch_size) is not int or self.feature_batch_size < 1:
+            raise ValueError("feature_batch_size must be a positive integer")
 
     def effective_mask_seed(self, seed: int | None = None) -> int | None:
         """Use a seed-independent key at full coverage."""

@@ -7,7 +7,7 @@ Columbia NNDL final project: **"More Evidence, More Confidently Wrong? Silent Fa
 - Pipeline diagram: `architecture.html`
 - Ordered implementation checklist: `tasks.md`
 
-This guide records the current implementation plan, incorporating the proposal and reviewer feedback. Pipeline code is still planned.
+Tasks 1–9 are implemented and verified. Run `python -m src.run mock --config configs/mock.yaml` for the CPU pipeline check, `python -m src.run audit-data --config configs/course.yaml` for the course release inventory, or `python -m src.run research-child --config configs/course.yaml --split 0 --smoke` for the capped T4 smoke run. Task 10 runs the full subclass grid.
 
 ## What we are testing
 
@@ -19,7 +19,7 @@ This guide records the current implementation plan, incorporating the proposal a
 | B | Seen superclass, unseen subclass | Known superclass ID | Unknown subclass `U_C` |
 | C | Unseen superclass | Unknown superclass `U_S` | Unknown subclass `U_C` |
 
-All descendants of an unseen superclass are unseen in the training hierarchy. `U_S` and `U_C` are internal outputs. Map them to official labels after verifying the evaluator.
+All descendants of an unseen superclass are unseen in the training hierarchy. `U_S` and `U_C` are internal outputs. The course mappings assign them IDs 3 and 87 respectively. Confirm the evaluator’s serialization and label ordering before export.
 
 - **Silent failure** means accepting the subclass of an image whose true superclass is seen and whose true subclass is unseen.
 - **RQ1** asks whether increasing visible image coverage ρ increases silent failures.
@@ -56,12 +56,12 @@ Use unmasked 100% coverage for the primary competition results. Report overall c
 
 ### Probabilities for cross-entropy
 
-Fit competition probability calibrators separately from the decision thresholds. Build permitted full-view proxy development folds from the full three-superclass labeled course training pool. Each fold holds out a whole superclass plus selected subclasses under the two retained superclasses. Score proxy examples with fold-specific heads trained on retained labels and distinct fit examples. Exclude the proxy unseen labels from CLIP zero-shot prompts in each fold. Fit the parent calibrator per backbone/classifier setup and the child calibrator per setup, score, and scope on those out-of-fit scores. Record fold assignments and compare proxy reliability across folds. The final competition model routes among three parents, while the proxy models route among two. Record this transfer limitation, including the different score ranges. A nested whole-superclass holdout inside a two-parent research rotation would produce constant superclass MSP. Use the full known training hierarchy for final scoring. Reserve official test images from all fitting. If permitted proxy data cannot support the calibration, mark the affected probability outputs as unavailable.
+Fit competition probability calibrators separately from the decision thresholds. Build permitted full-view proxy development folds from the full three-superclass labeled course training pool. In fold i, hold out superclass i and the leaves from subclass split i under each retained superclass. The folds have disjoint score images and disjoint novel-child positive identities. Score proxy examples with fold-specific heads trained on retained labels and distinct fit examples. Exclude the proxy unseen labels from CLIP zero-shot prompts in each fold. Fit the parent calibrator per backbone/classifier setup and the pooled child calibrator per setup, score, and scope on those out-of-fit scores. Record fold assignments and compare proxy reliability by holding out one fold at a time. The final competition model routes among three parents, while the proxy models route among two. Record this transfer limitation, including the different score ranges. A nested whole-superclass holdout inside a two-parent research rotation would produce constant superclass MSP. Use the full known training hierarchy for final scoring. Reserve official test images from all fitting. If permitted proxy data cannot support the calibration, mark the affected probability outputs as unavailable.
 
 - `q_S(x) = P(true superclass is unseen | x)` uses the parent novelty score, with held-out whole superclasses as proxy positives and retained superclasses as proxy negatives.
-- `q_C(s,x) = P(true subclass is unseen | x, true superclass = s)` applies to each candidate known superclass s. Fit on proxy examples with true superclass s, using held-out subclasses as positives and retained subclasses as negatives. For within-superclass scope, score each proxy example against its true retained superclass and each inference image against the candidate s for that branch. The global score is shared across branches.
+- `q_C(s,x) = P(true subclass is unseen | x, true superclass = s)` applies to each candidate known superclass s. Use held-out subclasses under retained superclasses as positives and retained subclasses as negatives. For within-superclass scope, score each proxy example against its true retained superclass and each inference image against the candidate s for that branch. The global score is shared across branches.
 
-If a candidate-specific child fit lacks either outcome, use a pooled calibrator on out-of-fit proxy examples with true retained superclasses and the same score and scope configuration. This fallback applies to both scopes. If the pooled child fit or the parent fit lacks either outcome, mark the affected probability metrics as unavailable pending a permitted calibration method.
+With 27 novel-child positives, use a shared child calibrator as the primary estimate for both scopes, pooling out-of-fit examples across true retained superclasses within each setup, score, and scope. Report seen-child and novel-child support by true superclass for each held-out fold and for the pooled fit. If the pooled child fit or the parent fit lacks either outcome, mark the affected probability metrics as unavailable pending a permitted calibration method.
 
 For the internal encoding with one unknown bucket at each level, construct these probabilities for each example.
 
@@ -83,7 +83,7 @@ The superclass and subclass vectors each sum to one. The collapsed unknown child
 | Score | MSP, energy |
 | Scope | global, within-`ŝ_K` |
 | Coverage ρ | 0.25, 0.5, 1.0 (test-time only) |
-| Mask seeds | multiple fixed seeds (count TBD) |
+| Mask seeds | 11, 22, 33 at partial coverage; one seed-independent full view |
 
 A *configuration* = (dataset split, backbone, classifier, score, scope, ρ, mask seed). Calibrate `τ_C` per configuration and `τ_S` per (dataset split, backbone, classifier, ρ, mask seed). Use the specific official or class hold-out split identity in both keys. At ρ=1.0, omit the seed from both keys.
 
@@ -103,49 +103,57 @@ A *configuration* = (dataset split, backbone, classifier, score, scope, ρ, mask
 1. **Small mock test.** Run the shared pipeline on a deterministic in-memory fixture with cohorts A, B, and C, two known superclasses with at least two known subclasses each, and a lightweight CPU feature extractor. Check nested masks, thresholds, routing, metrics, and probability bookkeeping. Use a small real course-data smoke test to check the pretrained wrappers before full runs. Only real course runs contribute research results.
 2. **Course subclass research.** Retain bird, dog, and reptile in every split. Hold out selected subclasses within each superclass. Partition images of retained subclasses into head fit, known validation, and labeled A evaluation. Use the held-out subclasses for B evaluation. Run the paired coverage and scoring-scope grid here for RQ1 and RQ2.
 3. **Course superclass research.** Rotate the held-out superclass across bird, dog, and reptile. Its entire branch supplies C. Keep A and B in the two retained superclasses for parent novelty evaluation. Run the five classifier setups at 100% coverage with the parent MSP gate. Report parent SFR on C and parent AUROC for C versus A+B. A local whole-superclass rotation does not supply competition probability calibration.
-4. **Competition.** Train with all three seen superclasses and all 87 seen subclasses, reserving known validation from labeled training data. Fit the separate full-view proxy calibrators described above, then score the unlabeled test images at 100% coverage. Read all image IDs from the test archive or matching extracted directory. The example CSV supplies a hard-label schema and has 1,197 IDs absent from the archive. Verify the current submission contract before producing official exports. Report cohort counts and leave metrics requiring absent labeled cohorts unavailable locally.
+4. **Competition.** Train with all three seen superclasses and all 87 seen subclasses, reserving known validation from labeled training data. Fit the separate full-view proxy calibrators described above, then score the unlabeled test images at 100% coverage. Read all image IDs from the test archive or matching extracted directory. The example CSV supplies a hard-label schema and has 1,197 IDs absent from the archive. Verify the current submission contract before producing official exports. Report A/B/C support on labeled runs. The official test archive has no targets, so its local cohort counts and accuracy are unavailable.
 
 ## Course data format
 
 - `data/train_data.csv` gives 6,288 image IDs and their superclass and subclass indices. Derive the unique subclass-to-superclass map from those pairs. Use the two mapping CSVs for display names and official IDs. Use `description` as metadata only.
 - The train and test archives contain 6,288 and 11,180 RGB JPEGs at 64×64. Read only the image members under `train_images/` or `test_images/`. Join training labels by filename within the source partition. Keep the unlabeled test archive outside fitting, threshold calibration, and research evaluation.
 
-## Implementation defaults (proposed, not in the proposal; change if justified)
+## Configuration and implementation defaults
 
-Each is an engineering choice the proposal leaves open. Record the final choice in results.
+The course preset defines the checkpoints, prompt, and seeds. Tasks 4–6 implement shared preprocessing, frozen feature extraction, classification, and novelty scoring.
 
-- **Checkpoints**: supervised ViT-B/16 = `torchvision` `ViT_B_16_Weights.IMAGENET1K_V1` (ImageNet-1k only). Do **not** swap in timm's default `vit_base_patch16_224`: it is IN-21k pretrained, which changes the pretraining comparison. CLIP ViT-B/16 = `open_clip` (`ViT-B-16`, `pretrained="openai"`). Pin the weights in config.
-- **Features**: ViT = CLS embedding. CLIP = projected, L2-normalized image embedding (zero-shot needs it). Use the same one for the CLIP heads unless there is a reason not to.
+Run course inference on a Compute Engine T4 with `device: cuda` and `feature_batch_size: 16`, verified by the real-image smoke run. [Compute Engine setup and verification](docs/gcloud-t4.md)
+
+- **Checkpoints**: supervised ViT-B/16 = `torchvision` `ViT_B_16_Weights.IMAGENET1K_V1` (ImageNet-1k only). Do **not** swap in timm's default `vit_base_patch16_224`: it is IN-21k pretrained, which changes the pretraining comparison. CLIP ViT-B/16 = `open_clip` (`ViT-B-16`, `pretrained="openai"`). Both identifiers are pinned in `configs/course.yaml`.
+- **Features**: ViT = CLS embedding. CLIP = projected, L2-normalized image embedding (zero-shot needs it). The OpenAI checkpoint uses QuickGELU as specified by its pretrained tag, and the feature cache identifies that activation. Use the same embedding for the CLIP heads.
 - **Patch grid** uses 16×16-pixel ViT patches. A 224×224 image has a 14×14 grid of 196 patches. The three coverage levels reveal 49, 98, and 196 patches, respectively.
-- **Occlusion order and fill**: resize/crop to 224×224 → mask → backbone-specific normalization. Use one fixed fill value shared by both backbones (e.g. constant gray), so the occluded image is identical across backbones.
+- **Occlusion order and fill** use a shared bicubic resize to 224×224, fill hidden patches with 50% gray, then apply backbone-specific normalization. Both backbones receive the same masked RGB image.
 - **Hierarchical training** uses CE on s plus CE on c within the true s, equivalent to joint negative log-likelihood. The routed subclass can differ from the maximum of the global joint distribution used by MSP.
 - **Energy logits** use temperature 1 by default. For a flat head, center the learned logits over `C_known` per image to fix the common offset that softmax CE leaves unidentified. For CLIP zero-shot, use the scaled cosine similarities with their native origin. For a hierarchical head, let a and b be the parent and child logits. Center a across known parents and center b separately within each parent. Use `g_c = (a_{s(c)} − mean(a)) + (b_c − mean(b_{C_s(c)}))`. This fixes input-dependent shifts that leave the hierarchical training loss unchanged. Both energy scopes use the same vector. Restriction retains the candidate parent's logit term for the hierarchical head and the logsumexp can depend on the number of known children in that branch. The hierarchical probabilities come from the separate parent and conditional softmaxes. Joint log-probabilities would give constant global energy. Record these conventions because they determine the energy values.
-- **CLIP zero-shot logits**: `model.logit_scale.exp()` (≈100) · cos(image_emb, text_emb) over known subclass prompts. The prompt template is TBD; fix it once.
-- **Caching** uses keys for the dataset and exact partition identity or example membership, backbone checkpoint, preprocessing settings, coverage, and mask seed. Include the partition identity or membership for every class hold-out or proxy fold that changes it. Cache ρ=1.0 once per partition and preprocessing setup, independent of mask seed. Head training features are cached at ρ=1.0 only.
+- **CLIP zero-shot logits**: `model.logit_scale.exp()` (≈100) · cos(image_emb, text_emb) over known subclass prompts. The configured template is `a photo of a {label}`. Task 5 uses the first displayed alias for each retained subclass.
+- **Caching** keys include the dataset revision, manifest identity, partition role, ordered image IDs, backbone checkpoint, device, preprocessing settings, coverage, and effective mask seed. Cache ρ=1.0 once per partition and preprocessing setup, independent of mask seed. Head training features are cached at ρ=1.0 only.
 - **No train-time augmentation** by default, because features are cached.
 
-## Open decisions (resolve, then move to "defaults")
+## Reproducibility and external dependencies
 
-- Freeze and log the course subclass holdout manifests, proxy fold manifests, and mask seed list before the full runs. Start from the proposed defaults in `tasks.md`.
+- The course preset uses split seed `4776`, head seed `4777`, and ordered mask seeds `[11, 22, 33]`. Task 3 generated ten JSON manifests in `results/course/manifests/`. Record the manifest identity and resolved config with each future run.
 - Confirm the course rules for proxy calibration and the live evaluator's export contract. The local smoke tests and research runs can proceed independently.
 
-## Planned layout
+## Repository layout
+
+The runner supports the mock, data audit, and capped subclass smoke test. Task 12 adds proxy-calibrator fitting.
 
 ```
-configs/            # mock and course YAML with checkpoints, seeds, and split rules
+configs/            # mock and course presets, checkpoint IDs, and seeds
 src/
   config.py         # validated mock and course run configuration
-  data/             # course data loader, hierarchy, and split manifests
+  data/course.py    # course reader, hierarchy, and inventory audit
+  data/mock.py      # deterministic in-memory mock images and manifest
+  data/splits.py    # split rules, membership, and manifest identities
   masking.py        # nested patch masks (permutation per image×seed)
   backbones.py      # frozen ViT / CLIP wrappers → features
   features.py       # feature extraction + cache
   heads.py          # flat, hierarchical, CLIP zero-shot
   scores.py         # MSP / energy × global / within-ŝ_K for routed scores
-  calibrate.py      # known-val thresholds and proxy probability calibration
+  calibrate.py      # known-val thresholds, hard decisions, and probability composition
   metrics.py        # SFR, AUROC, accuracy, cross-entropy
-  competition.py    # test inference output validation and submission adapter
-  run.py            # mock and course workflow entry point
-results/            # csv per stage: one row per configuration
+  competition.py    # planned test inference validation and submission adapter
+  run.py            # mock, course audit, and real-image smoke CLI with shared scoring
+results/course/manifests/  # generated JSON, one file per split
+results/course/smoke/      # real-image smoke artifacts and telemetry by split
+results/mock/       # generated config, manifest, cached features, and mock results
 notebooks/          # analysis + figures only, no core logic
 tests/
 ```
@@ -165,8 +173,8 @@ tests/
 - Probabilities: flat and CLIP parent marginals sum known leaves correctly. Flat within-parent MSP equals MSP of `softmax(logits[C_s])`. Hierarchical joint probabilities sum to one.
 - Routing: exercise parent rejection, child rejection, and full acceptance for every classifier type. Use an example whose global top subclass falls outside the selected parent's branch. Confirm that RQ scoring still includes child scores from parent-rejected examples and uses the same route for both scopes.
 - Energy: the proposed centered scores are invariant to a shared input-dependent offset across trained flat logits or hierarchical parent logits and to independent offsets in hierarchical child blocks. Check that both scopes use the same prepared logit vector.
-- Splits: each unseen superclass has zero descendants in head training, known val, and known prompts. Unseen child classes stay out of those same inputs. Proxy examples and prompts respect each fold, and official evaluation data stay outside fitting.
-- Probability calibrators: exercise the pooled child fallback in both scopes and verify unavailable metrics when a required fit lacks either outcome.
+- Splits: each unseen superclass has zero descendants in head training, known val, and known prompts. Unseen child classes stay out of those same inputs. Proxy score images and novel-child positive identities are disjoint across folds, and official evaluation data stay outside fitting.
+- Probability calibrators: exercise the pooled child fit in both scopes, verify support counts by true retained superclass, and check for unavailable metrics when a required fit lacks either outcome.
 - Open-set probabilities: under the collapsed internal encoding, both vectors are nonnegative and normalize on every example. At `q_S=1`, all mass goes to `U_S` and `U_C`. At `q_S=0` and all `q_C=0`, recover the known-only distributions. Test branch-specific novelty, a case where the independent argmax labels differ from joint decoding, and the mapping to the verified official encoding.
 - Backbones run in evaluation mode with `requires_grad=False` on their parameters. Parameters and buffers are unchanged after feature extraction and head training. Cache keys differ when the dataset, partition membership, or preprocessing changes.
 

@@ -88,14 +88,15 @@ ol.inv li { margin-bottom: 6px; }
     <div class="card rq"><h3>RQ2 · Scoring scope</h3><p>Does scoring subclass novelty within the best known superclass ŝ<sub>K</sub> reduce silent failures compared with scoring over all known subclasses?</p></div>
   </div>
 
-  <h2>Data flow</h2>
+  <h2>Model pipeline design</h2>
+  <p>Tasks 1–9 verify the shared pipeline with an offline CPU mock and a real-image course smoke run on a Tesla T4. Task 10 runs the full subclass grid. See the <a href="tasks.md">implementation checklist</a> for progress.</p>
   <div class="card diagram">
     <svg viewBox="0 0 980 470" role="img" aria-label="Train heads once on full known-class images with a frozen backbone. Evaluate at nested coverages with fixed classifiers. Choose the best known superclass and score superclass and subclass novelty. Set hard thresholds on matched known validation scores. Apply the thresholds to raw scores for research SFR and parent-first hard decisions. The full-view competition evaluation uses separate novelty probability calibration.">
       <defs>
         <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
       </defs>
 
-      <text x="20" y="24" class="t-muted" font-size="12" font-weight="600" letter-spacing="0.06em">TRAINING (ONCE, ρ = 1.0)</text>
+      <text x="20" y="24" class="t-muted" font-size="12" font-weight="600" letter-spacing="0.06em">TRAINING (ONCE PER SPLIT AND BACKBONE, ρ = 1.0)</text>
       <rect class="box box-train" x="20" y="38" width="165" height="66" rx="8"/>
       <text x="102" y="64" text-anchor="middle" font-size="14" font-weight="600">Known-subclass</text>
       <text x="102" y="84" text-anchor="middle" font-size="12" class="t-muted">train images, full view</text>
@@ -106,7 +107,7 @@ ol.inv li { margin-bottom: 6px; }
 
       <rect class="box" x="410" y="38" width="165" height="66" rx="8"/>
       <text x="492" y="64" text-anchor="middle" font-size="14" font-weight="600">Features z = f<tspan font-size="10" dy="3">θ</tspan><tspan dy="-3">(x)</tspan></text>
-      <text x="492" y="84" text-anchor="middle" font-size="12" class="t-muted">cached (proposed)</text>
+      <text x="492" y="84" text-anchor="middle" font-size="12" class="t-muted">cached embeddings</text>
 
       <rect class="box box-train" x="605" y="38" width="165" height="66" rx="8"/>
       <text x="687" y="64" text-anchor="middle" font-size="14" font-weight="600">Train heads</text>
@@ -178,7 +179,7 @@ ol.inv li { margin-bottom: 6px; }
 
       <rect class="box box-warn" x="745" y="360" width="215" height="84" rx="8"/>
       <text x="852" y="388" text-anchor="middle" font-size="14" font-weight="600">Competition probabilities</text>
-      <text x="852" y="410" text-anchor="middle" font-size="12">calibrate novel class probabilities</text>
+      <text x="852" y="410" text-anchor="middle" font-size="12">apply proxy-fitted calibrators</text>
       <text x="852" y="430" text-anchor="middle" font-size="12" class="t-muted">accuracy · cross-entropy</text>
 
       <path class="arrow" d="M816,296 V310 H127 V358"/>
@@ -215,7 +216,7 @@ ol.inv li { margin-bottom: 6px; }
 
   <h2>Coverage masks (RQ1)</h2>
   <div class="card">
-    <p>One deterministic patch permutation per (image ID, mask seed) reveals the first ⌈ρN⌉ patches. This pairs each image across coverages, backbones, classifiers and scoring scopes. The demo uses the 14 × 14 ViT-B/16 patch grid at 224 px <span class="tag prop">proposed</span>.</p>
+    <p>One deterministic patch permutation per (image ID, mask seed) reveals the first ⌈ρN⌉ patches. This pairs each image across coverages, backbones, classifiers and scoring scopes. The interactive example illustrates the planned 14 × 14 ViT-B/16 patch grid at 224 px.</p>
     <div class="masks" id="masks"></div>
     <p style="margin-top:12px"><button id="reseed" type="button">New seed</button> <span class="note" id="seedlbl"></span></p>
     <p class="note">Solid patches were visible at the previous ρ or belong to the first panel. Faded patches are newly revealed. At ρ = 1 all patches are visible for every seed, so full-view inference runs once. The coverage results describe behavior under patch occlusion.</p>
@@ -273,8 +274,8 @@ ol.inv li { margin-bottom: 6px; }
     <div class="formula">P(c) = P(s(c)) (1 − q<sub>C</sub>(s(c))) p<sub>K</sub>(c|s(c),x)</div>
     <div class="formula">P(U<sub>C</sub>) = q<sub>S</sub> + Σ<sub>s</sub> P(s) q<sub>C</sub>(s)</div>
     <p class="note">The internal collapsed subclass label receives mass from novel superclasses and novel subclasses under known superclasses.</p>
-    <p>Where the competition permits it, build full-view proxy development folds from the full three-superclass labeled training pool. Each fold holds out one superclass and selected subclasses in the two retained superclasses. Fit probability calibration on out-of-fit scores. Exclude held-out labels from each fold’s head training and CLIP prompts, and keep all official test images outside fitting. The final model routes among three known superclasses, so report the calibration transfer limitation.</p>
-    <p class="note">If a superclass branch’s subclass calibrator lacks either the seen or unseen proxy subclass outcome, pool across retained superclasses at the same score and scope. If a required calibrator still lacks either outcome, metrics that depend on its probabilities are unavailable.</p>
+    <p>Where the competition permits it, build full-view proxy development folds from the full three-superclass labeled training pool. Fold i holds out superclass i and the subclass pair from research split i under each retained superclass. This gives disjoint scored images and novel-subclass positive identities across folds. Fit probability calibration on out-of-fit scores. Exclude held-out labels from each fold’s head training and CLIP prompts, and keep all official test images outside fitting. The final model routes among three known superclasses, so report the calibration transfer limitation.</p>
+    <p class="note">With 27 novel-subclass positives, fit a pooled subclass calibrator across retained superclasses within each classifier, score, and scope. Report seen and novel subclass counts by true superclass. If a required calibrator lacks either outcome, metrics that depend on its probabilities are unavailable.</p>
   </div>
   <div class="card tablewrap" style="margin-top:12px">
     <table>
@@ -305,7 +306,7 @@ ol.inv li { margin-bottom: 6px; }
       <tr><td>Subclass score</td><td>MSP · energy</td><td>subclass novelty scoring</td></tr>
       <tr><td>Subclass scope</td><td>global · within ŝ<sub>K</sub></td><td>RQ2</td></tr>
       <tr><td>Coverage ρ</td><td>0.25 · 0.5 · 1.0</td><td>RQ1</td></tr>
-      <tr><td>Mask seed</td><td>several fixed seeds</td><td>robustness to patch choice</td></tr>
+      <tr><td>Mask seed</td><td>11, 22, 33 at partial coverage</td><td>robustness to patch choice</td></tr>
     </table>
     <p class="note" style="margin-top:10px">The subclass research grid has 5 classifier setups × 4 score/scope combinations. Each subclass hold-out split yields 40 masked cells per seed plus 20 seed-independent full-view cells. Hold the superclass gate fixed across the subclass score and scope comparisons. Each superclass rotation has five full-view parent-only evaluations.</p>
     <p><strong>Course images.</strong> Resize the 64 × 64 RGB inputs to 224 × 224 before masking. Use the source partition and filename together as the stable image ID. Reserve nonempty known validation before fitting. Check held-out class overlap with backbone pretraining labels where feasible.</p>
@@ -323,20 +324,26 @@ ol.inv li { margin-bottom: 6px; }
     </ol>
   </div>
 
-  <h2>Planned modules</h2>
+  <h2>Implementation by module</h2>
   <div class="card tablewrap">
     <table>
       <tr><th>Module</th><th>Responsibility</th></tr>
-      <tr><td class="m">src/data/</td><td>Course loader, class hierarchy, and local research and calibration manifests</td></tr>
+      <tr><th colspan="2">Implemented in Tasks 1–9</th></tr>
+      <tr><td class="m">src/config.py</td><td>Load and validate run presets, resolve paths, and save run settings</td></tr>
+      <tr><td class="m">src/data/course.py</td><td>Read and audit course images, labels, and the class hierarchy</td></tr>
+      <tr><td class="m">src/data/mock.py</td><td>Deterministic in-memory RGB fixture with all three novelty cases</td></tr>
+      <tr><td class="m">src/data/splits.py</td><td>Build and persist research, proxy, and competition manifests with stable identities</td></tr>
       <tr><td class="m">src/masking.py</td><td>Nested patch masks via per-(image, seed) permutation</td></tr>
       <tr><td class="m">src/backbones.py</td><td>Frozen ViT / CLIP wrappers</td></tr>
-      <tr><td class="m">src/features.py</td><td>Cache by dataset, partition and split identity, backbone checkpoint, preprocessing, coverage and effective mask seed</td></tr>
+      <tr><td class="m">src/features.py</td><td>Cache by dataset revision, split identity, partition role, ordered image IDs, checkpoint, device, preprocessing, coverage and effective mask seed</td></tr>
       <tr><td class="m">src/heads.py</td><td>Flat, hierarchical, CLIP zero-shot</td></tr>
       <tr><td class="m">src/scores.py</td><td>Superclass MSP and subclass MSP / energy × global / within ŝ<sub>K</sub></td></tr>
-      <tr><td class="m">src/calibrate.py</td><td>Known-only hard thresholds and development-fold probability calibration</td></tr>
+      <tr><td class="m">src/calibrate.py</td><td>Known-validation thresholds, parent-first decoding, and probability composition. Task 12 adds proxy-calibrator fitting.</td></tr>
       <tr><td class="m">src/metrics.py</td><td>Subclass research SFR and AUROC, superclass novelty metrics, competition accuracy and cross-entropy</td></tr>
+      <tr><td class="m">src/run.py</td><td>Mock, course data audit, and capped real-image smoke commands</td></tr>
+      <tr><th colspan="2">Planned</th></tr>
       <tr><td class="m">src/competition.py</td><td>Full-view prediction validation and submission adapter</td></tr>
-      <tr><td class="m">src/run.py</td><td>Mock and course workflow entry point, writes one CSV row per research configuration</td></tr>
+      <tr><td class="m">src/run.py</td><td>Full course research grid and competition commands</td></tr>
     </table>
   </div>
 </main>
@@ -363,7 +370,7 @@ ol.inv li { margin-bottom: 6px; }
       lbl.textContent = 'ρ = ' + (rho === 1 ? '1.0' : rho) + ' · ' + n + ' / ' + N + ' patches';
       wrap.appendChild(cells); wrap.appendChild(lbl); host.appendChild(wrap); prev = n;
     });
-    document.getElementById('seedlbl').textContent = 'mask seed ' + seed;
+    document.getElementById('seedlbl').textContent = 'demo seed ' + seed;
   }
   document.getElementById('reseed').addEventListener('click', function () { seed++; render(); });
   render();

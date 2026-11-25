@@ -1,6 +1,6 @@
 # Intents — More Evidence, More Confidently Wrong?
 
-The original proposal (`NNDL Project Proposal.pdf`, Sally Go and Yechan Jeon, Columbia NNDL) records the initial research design. This file records the revised intent, including novelty at both label levels and a course-only experiment plan. The small mock test checks the pipeline before the course runs. See `CLAUDE.md` for implementation details and `tasks.md` for work order.
+The original proposal (`NNDL Project Proposal.pdf`, Sally Go and Yechan Jeon, Columbia NNDL) records the initial research design. This file records the revised intent, including novelty at both label levels and a course-only experiment plan. The shared pipeline passes the CPU mock and real-image T4 smoke test. The full subclass grid is next. See [the implementation guide](CLAUDE.md) for design details and [the task checklist](tasks.md) for progress.
 
 ## 1. Task
 
@@ -39,7 +39,7 @@ A closed-set classifier must map an image of an unseen subclass to some known su
 | Child novelty score | MSP `1 − max_c p(c\|x)` or energy `−log Σ_c exp g_c(x)` | Probability-based vs. full-logit score |
 | Child score scope | global (all known subclasses) or within the best known superclass `ŝ_K` | RQ2 |
 | Coverage ρ | 0.25, 0.5, 1.0 (inference only) | RQ1 |
-| Mask seed | multiple fixed seeds paired across comparisons | Robustness to which patches are shown |
+| Mask seed | 11, 22, and 33 paired at partial coverage, with a single full-view result | Robustness to which patches are shown |
 
 Flat and CLIP zero-shot models sum known subclass probabilities to obtain known superclass probabilities. The hierarchical head learns superclass probabilities directly. All three use the same top-down decoding rule. Select `ŝ_K` from the known superclass probabilities and apply the global superclass novelty gate (baseline superclass MSP). If the superclass is rejected, both levels return novelty. If it is accepted, apply the child novelty gate. An accepted child prediction is chosen within `ŝ_K`.
 
@@ -47,13 +47,13 @@ Flat and CLIP zero-shot models sum known subclass probabilities to obtain known 
 
 **Research.** The main subclass runs retain all three superclasses. The primary metric is child SFR, the fraction of B that passes the child novelty threshold. Child AUROC uses B as positives and A as negatives. Both metrics use child scores before superclass rejection. Compare configurations per coverage and summarize variability over paired mask seeds and subclass holdouts. Report superclass novelty separately in the full-view whole-superclass rotations. Superclass SFR is the fraction of C that passes the superclass novelty threshold. Superclass AUROC uses C as positives and A and B as negatives.
 
-Report the test counts for A, B, and C alongside the metrics. If an official split lacks a cohort, record its count as zero and mark metrics that require it as undefined. For the closed-set accuracy diagnostics, use the top-down superclass and subclass predictions before either novelty gate. Report superclass accuracy separately on A and B, and known-subclass accuracy on A.
+Report A, B, and C counts on labeled evaluation splits. Record zero for a verified empty cohort and leave its metrics undefined. Official test cohort counts and metrics are unavailable locally because the archive has no targets. For the closed-set accuracy diagnostics, use the top-down superclass and subclass predictions before either novelty gate. Report superclass accuracy separately on A and B, and known-subclass accuracy on A.
 
 **Competition.** At 100% input coverage, report overall categorical cross-entropy and overall, seen, and unseen accuracy at both levels. Train the final models with all three seen superclasses and all 87 seen subclasses. The course mappings define the 4 superclass and 88 subclass outputs. Verify the scorer's image IDs, probability encoding and order, and hard-label derivation before export.
 
-Cross-entropy uses normalized probabilities that are calibrated separately from the hard-decision thresholds. When course rules allow proxy calibration, build full-view folds from the full three-superclass labeled course training pool. Each fold holds out a whole superclass and selected subclasses under the two retained superclasses. Exclude proxy holdouts from that fold's head training and zero-shot prompts. Fit calibration on out-of-fit scores, keeping official test images outside all fitting. Estimate `q_S` for unseen superclass and `q_C(s)` for unseen subclass conditional on true seen superclass `s`. Evaluate within-superclass scores for each candidate known branch when forming the vectors.
+Cross-entropy uses normalized probabilities that are calibrated separately from the hard-decision thresholds. When course rules allow proxy calibration, build full-view folds from the full three-superclass labeled course training pool. In fold i, hold out superclass i and the subclass pair from research split i under each retained superclass. This gives disjoint scored images and novel-child positive subclass identities across folds. Exclude proxy holdouts from that fold's head training and zero-shot prompts. Fit calibration on out-of-fit scores, keeping official test images outside all fitting. Estimate `q_S` for unseen superclass and `q_C(s)` for unseen subclass conditional on true seen superclass `s`. Evaluate within-superclass scores for each candidate known branch when forming the vectors.
 
-For either child score scope, pool out-of-fold child scores across retained superclasses if a branch-specific fit lacks either outcome. Mark probability metrics as unavailable if the permitted proxy data still lack seen or unseen examples at a required level.
+With 27 novel-child positives, pool out-of-fold child scores across retained superclasses within each classifier setup, score, and scope for the primary child calibrator. Report seen-child and novel-child support by true superclass. Mark probability metrics as unavailable if the permitted proxy data lack seen or unseen examples at a required level.
 
 Internally, `P(s) = (1 − q_S) p_K(s)` for known superclass `s`, and `P(U_S) = q_S` for superclass novelty. A known subclass `c` with parent `s` receives `P(c) = P(s)(1 − q_C(s)) p_K(c | s)`. The novel subclass bucket receives `P(U_C) = q_S + Σ_s P(s) q_C(s)`. Here `p_K` denotes normalized probabilities over known labels in the relevant scope.
 

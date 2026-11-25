@@ -1,5 +1,5 @@
 # Dataset directories
-data/
+/data/
 dataset/
 datasets/
 
@@ -11,3 +11,8 @@ datasets/
 __pycache__/
 .pytest_cache/
 *.egg-info/
+
+# Generated run outputs and split manifests
+/results/mock/
+/results/course/manifests/
+/results/course/smoke/

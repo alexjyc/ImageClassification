@@ -33,6 +33,8 @@ def test_course_settings_support_all_course_profiles(profile):
     config = load_config(CONFIG_DIR / "course.yaml", profile=profile)
 
     assert config.profile == profile
+    assert config.device == "cuda"
+    assert config.feature_batch_size == 16
     assert config.data_root == CONFIG_DIR.parent / "data"
     assert config.checkpoints.supervised_vit == "IMAGENET1K_V1"
     assert config.checkpoints.clip_model == "ViT-B-16"
@@ -55,7 +57,14 @@ def test_course_device_selection(tmp_path, device):
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("profile", "pilot"), ("coverage", 0.75), ("coverage", True)],
+    [
+        ("profile", "pilot"),
+        ("coverage", 0.75),
+        ("coverage", True),
+        ("feature_batch_size", 0),
+        ("feature_batch_size", True),
+        ("feature_batch_size", 8.5),
+    ],
 )
 def test_invalid_profile_or_coverage_is_rejected_on_load(tmp_path, field, value):
     path = write_course_config(tmp_path / "course.yaml", **{field: value})

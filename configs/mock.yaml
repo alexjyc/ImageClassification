@@ -2,6 +2,7 @@ profile: mock
 data_root: null
 output_root: ../results/mock
 device: cpu
+feature_batch_size: 8
 checkpoints: null
 prompt_template: "a photo of a {label}"
 split_seed: 4776
