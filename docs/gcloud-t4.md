@@ -104,6 +104,60 @@ Split 0 used 162 fit, 162 known-validation, and 174 evaluation images across all
 
 At the same feature batch size, the Task 10 grid requires 46,968 image forwards per backbone across the three splits and about 229 MiB of raw embeddings across both backbones. Scaling the cold-minus-warm smoke time by the forward count gives a rough 27-minute estimate for image preprocessing and feature extraction. Budget additional time for the larger head-training and scoring workload.
 
+## Run the primary subclass grid
+
+The full run uses the same labeled training files as the smoke test. Run it in the locked CUDA environment.
+
+```bash
+uv run --locked --no-dev python -m src.run research-child --config configs/course.yaml --all-splits
+```
+
+The run writes a combined `results.csv` under `results/course/research-child/`. Each split directory holds its own results, manifest, five classifier checkpoints, and `scores.csv.gz` with evaluation and known-validation scores. An interrupted run can reuse completed feature caches when rerun with the same configuration and output directory.
+
+After copying the results, rebuild the metrics and write the matched coverage and scoring-scope comparisons.
+
+```bash
+python -m src.subclass_report results/course/research-child
+```
+
+The November 25, 2026 full grid ran on a Spot Tesla T4 in `us-east1-c` at feature batch size 16. A restart after preemption reused 71 of the 90 feature caches. The first two splits' result CSVs and uncompressed score CSVs matched their original outputs byte-for-byte after the restart. The three splits produced 420 result rows and 655,760 per-image score rows. Both attempts and the file checksums are recorded in `results/course/research-child/verification/`.
+
+## Run the whole-superclass rotations
+
+Run the three rotations with the same labeled training files and locked CUDA environment.
+
+```bash
+uv run --locked --no-dev python -m src.run research-parent --config configs/course.yaml --all-splits
+```
+
+The run writes 15 rows to `results/course/research-parent/results.csv`. Each rotation keeps its own manifest, classifier checkpoints, and evaluation and known-validation parent scores under its split directory. Every setup uses full coverage and fits its parent MSP threshold on known validation.
+
+The November 25, 2026 T4 run in `us-east1-c` finished in 538.3 seconds at feature batch size 16. All 15 rows reconcile from the 47,600 saved scores. The 18 cache index entries match the frozen fit, validation, and evaluation IDs. The saved CLIP text embeddings match exactly the retained label sets. The run log, cache index, and file checksums are under `results/course/research-parent/verification/`.
+
+## Run proxy probability development
+
+This workflow uses the labeled training release to evaluate generalization to unknown classes, with separate proxy scoring and head-fit partitions. [Project evaluation criteria](../intents.md)
+
+```bash
+uv run --locked --no-dev python -m src.run competition-dev --config configs/course.yaml
+```
+
+`results/course/competition-dev/` contains the frozen proxy manifests, raw scores, fitted calibrators, held-out reliability metrics, and per-parent child support. `composed_probabilities.csv.gz` records compact numeric class IDs and held-out probability vectors alongside separate marginal and parent-first decisions. The full archive hierarchy has three known parents, while the proxy models have two.
+
+The T4 run in `us-east1-c` took 343.4 seconds at feature batch size 16. It scored 606 proxy images and produced 12,120 probability pairs. File checksums, the staged training-only inventory, and command exit status are under `results/course/competition-dev/verification/`.
+
+## Run full-view archive inference
+
+Stage the verified `test_images.zip` and `example_test_predictions.csv` with the labeled course release. Preserve the three evidence directories from Tasks 10–12. The runner selects the setup using their labeled results, fits the full known hierarchy and reserved-validation gates, then reads the test images at full coverage.
+
+```bash
+uv run --locked --no-dev python -m src.run competition --config configs/course.yaml
+```
+
+The local outputs go under `results/course/competition/`. `predictions.csv` stores parent-first labels for each archive image. `probabilities.csv.gz` stores numeric-order vectors with four superclass and 88 subclass entries when the pooled calibrators support both levels. The completed run also includes `probabilities.csv`, the uncompressed copy. Both plain CSVs use the same 11,180 archive IDs in filename order. The released example contains 1,197 additional IDs and orders the shared IDs differently.
+
+The resumed T4 run took 155.3 seconds with the fit and validation feature caches already present. The checksummed run metadata and stop record are under `results/course/competition/`. Project accuracy and cross-entropy come from labeled proxy folds. The archive CSVs record inference on unlabeled images. [Project evaluation criteria](../intents.md)
+
 From the local shell, stop the VM when finished. Its persistent disk remains allocated while stopped.
 
 ```bash

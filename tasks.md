@@ -1,16 +1,16 @@
 # Course-Only Open-Set Classification Implementation Plan
 
-**Goal** Build a reproducible course-data pipeline for subclass silent-failure experiments, superclass novelty evaluation, and full-view competition predictions.
+**Goal** Build a reproducible course research pipeline for subclass silent-failure experiments, superclass novelty evaluation, and full-view archive predictions.
 
-**Architecture** Use the same masking, scoring, threshold, routing, and metric code in a small CPU mock test and the course runs. Train classification heads on cached full-view features from frozen backbones. Keep supervised local research, proxy probability calibration, and unlabeled competition inference as distinct run profiles.
+**Architecture** Use the same masking, scoring, threshold, routing, and metric code in a small CPU mock test and the course runs. Train classification heads on cached full-view features from frozen backbones. Keep labeled research, proxy probability calibration, and unlabeled archive inference as distinct run profiles.
 
 **Tech stack** Python, PyTorch, torchvision, OpenCLIP, Pillow, NumPy, scikit-learn, PyYAML, and pytest. The Python 3.12 environment is pinned in `uv.lock`.
 
-**Design sources** [Research intent](intents.md), [implementation conventions](CLAUDE.md), [pipeline diagram](architecture.html), and [course competition handout](../NNDL_Multi-label_Classification_Competition.pdf).
+**Design sources** The general [Project Handout](<../Project Handout.pdf>) governs grading and submission. The [research intent](intents.md) records the project’s evaluation criteria, and the [data reference](../NNDL_Multi-label_Classification_Competition.pdf) describes the released image task and label spaces. See also the [implementation conventions](CLAUDE.md) and [pipeline diagram](architecture.html).
 
 ## Work order
 
-Tasks 1–9 are complete. The shared runner passes the CPU mock and the real-image T4 smoke test. The ten generated course manifests cover three subclass splits, three superclass rotations, three proxy folds, and one final competition split. Task 10 runs the full subclass grid.
+Tasks 1–13 are complete. The shared runner passed the CPU mock and T4 smoke test, ran the subclass grid and superclass rotations, fit proxy calibrators, and generated validated archive CSVs. Task 14 packages the labeled results, report, and reproducibility code.
 
 | Order | Deliverable | Completion check |
 | --- | --- | --- |
@@ -18,10 +18,10 @@ Tasks 1–9 are complete. The shared runner passes the CPU mock and the real-ima
 | 4–7 | Masks, features, classifiers, decisions, and metrics | Deterministic unit tests cover every classifier and decision path |
 | 8–9 | CPU mock test and limited real-data smoke test | Shared runner completes both checks before the full grid |
 | 10–11 | Subclass research and superclass rotations | Paired results and cohort counts support the planned comparisons |
-| 12–13 | Competition calibration, full-view inference, and export | Two normalized vectors per test image and verified evaluator format for official export |
+| 12–13 | Proxy calibration and full-view archive inference | Held-out proxy reliability, archive-aligned hard labels, and two normalized probability vectors per archive image |
 | 14 | Analysis and reproducibility package | Every report figure traces to saved outputs and a run manifest |
 
-The `src.run` CLI supports `audit-data`, `mock`, and `research-child --split N --smoke`. Subsequent tasks add the full research and competition commands. Local research can proceed while the submission format is being confirmed. Task 12’s probability calibration depends on course permission to use labeled proxy folds, and Task 13’s official export depends on the evaluator contract.
+The `src.run` CLI supports `audit-data`, `mock`, `research-child --split N --smoke`, `research-child --all-splits`, `research-parent --all-splits`, `competition-dev`, and `competition`. The last two command names identify the data-release workflows for proxy calibration and local archive inference.
 
 ## Constraints and defaults
 
@@ -29,7 +29,7 @@ The `src.run` CLI supports `audit-data`, `mock`, and `research-child --split N -
 - **Data roles.** Local research and permitted probability development use labeled course training images. The unlabeled course test set is reserved for final inference. Use `(source partition, filename)` as the stable image ID because filenames repeat across archives. Keep `description` as metadata.
 - **Training.** Freeze both backbones in evaluation mode. Fit linear and hierarchical heads at 100% coverage only. Train one set of heads per training split and backbone, then reuse them across coverages, mask seeds, child scopes, and scores. CLIP zero-shot uses prompts for known subclasses.
 - **Masking.** Resize RGB images to 224×224, apply a nested 14×14 patch mask, and normalize for the backbone. Use 25%, 50%, and 100% visibility. The first two have paired seeds. Full view is seed-independent.
-- **Calibration.** Each hard gate uses the `ceil(0.95 × n)`-th smallest score on matched known validation. Equality passes. Competition probability calibration uses separate, out-of-fit proxy scores at full coverage. A branch or metric with no required support is unavailable.
+- **Calibration.** Each hard gate uses the `ceil(0.95 × n)`-th smallest score on matched known validation. Equality passes. Probability calibration uses separate, out-of-fit proxy scores at full coverage. A branch or metric with no required support is unavailable.
 - **Run defaults.** The course preset fixes split seed `4776`, head seed `4777`, and mask seeds `[11, 22, 33]`. Task 4 uses a shared 50% gray fill. Course inference targets CUDA on a Compute Engine T4, with 16 images per feature batch initially. Record the resolved configuration and frozen manifest identity for each run. [Compute Engine setup and preflight](docs/gcloud-t4.md)
 
 ## Task 1. Scaffold the project and pin run configuration
@@ -55,7 +55,7 @@ Install the Python 3.12 environment with `uv sync --locked` and run the tests wi
 
 Use `with open_course_data(data_root) as course` to access the hierarchy, records, and RGB decoder. The release audit decoded all 17,468 images from both storage paths and found identical 64×64 RGB pixels. The prediction example includes all archive test IDs and 1,197 extra IDs.
 
-## Task 3. Freeze local research and competition split manifests
+## Task 3. Freeze research, proxy, and archive split manifests
 
 **Files** `src/data/splits.py`, `configs/course.yaml`, `tests/test_splits.py`. **Produces** manifest records with image ID, role, original labels, cohort where applicable, known leaf and parent IDs, and a split identity hash.
 
@@ -76,7 +76,7 @@ Use `with open_course_data(data_root) as course` to access the hierarchy, record
   | Dog | 3,058 | 372 | 372 | 402 | 2,084 |
   | Reptile | 2,934 | 351 | 351 | 298 | 2,354 |
 
-- [x] Build a separate competition fit manifest with all 87 known leaves. Combine the fitting and labeled evaluation pools for 5,682 head-fit images and reserve 606 known-validation images. Keep every official test image outside all labeled pools.
+- [x] Build a separate full-hierarchy fit manifest with all 87 known leaves. Combine the fitting and labeled evaluation pools for 5,682 head-fit images and reserve 606 known-validation images. Keep every unlabeled archive image outside all labeled pools.
 - [x] Build separate proxy manifests from the full labeled training pool. In fold `i` (0–2), hold out parent `i` and the leaves from subclass split `i` under each retained parent. Fit proxy heads only on the fitting pool for retained labels. Score the labeled evaluation pool at full view. Assign its zero-based row rank `j` within each subclass `c` to fold `(j + c) % 3`. Each score image appears in one fold, and each subclass appears as a B positive in at most one fold. The `(A, B, C)` counts are `(129, 10, 67)`, `(125, 8, 67)`, and `(117, 9, 74)` for folds 0–2. Across folds, the `(A, B)` support is `(111, 7)` for bird, `(120, 7)` for dog, and `(140, 13)` for reptile.
 - [x] Verify `python -m pytest tests/test_splits.py -q`. Check deterministic membership after input reordering, all counts above, disjoint proxy score IDs and B subclass identities across folds, disjoint image roles per run, nonempty known validation, exclusion of novel classes from fit and prompt lists, and two known parents per superclass rotation or proxy. Keep fitted artifacts and manifests isolated by split.
 
@@ -118,11 +118,11 @@ Use `route_parent` once for each known-validation or evaluation classifier outpu
 
 ## Task 7. Implement metric and result contracts
 
-**Files** `src/metrics.py`, `tests/test_metrics.py`. **Produces** labeled research metrics and testable competition metric calculations when targets are available.
+**Files** `src/metrics.py`, `tests/test_metrics.py`. **Produces** labeled research metrics and testable accuracy and cross-entropy calculations when targets are available.
 
 - [x] Compute child SFR as B's acceptance under the child threshold before parent rejection. Compute child AUROC with B positives and A negatives using raw scores. Compute superclass SFR as C's acceptance under the parent threshold and superclass AUROC with C positives and pooled A+B negatives.
 - [x] Report cohort counts. Report parent accuracy separately on A and B and routed child accuracy on A before rejection. Report attained known-validation acceptance per gate and joint acceptance on A. Emit `None` for a metric whose required labels, thresholds, or cohorts are absent.
-- [x] Verify the course metric semantics with labeled fixtures. Superclass seen is A+B and unseen is C. Subclass seen is A and unseen is B+C. Compute overall, seen, and unseen accuracy per level, plus overall categorical cross-entropy from the true-label probabilities. Carry the decoder identity with accuracy. Keep exact evaluator reduction and numerical conventions in the submission adapter once confirmed.
+- [x] Verify the project metric semantics with labeled fixtures. Superclass seen is A+B and unseen is C. Subclass seen is A and unseen is B+C. Compute overall, seen, and unseen accuracy per level, plus mean categorical cross-entropy from the true-label probabilities. Carry the decoder identity with accuracy.
 - [x] Verify `python -m pytest tests/test_metrics.py -q`. Test AUROC ties, zero-support groups, and a B example rejected by the parent whose child score still counts for child SFR.
 
 Pass evaluation records in classifier row order to `research_metrics` and `competition_metrics`. The latter uses declared probability column IDs to compute local mean categorical cross-entropy. A zero true-label probability yields infinite loss. Withheld test targets leave local evaluation metrics unavailable.
@@ -153,40 +153,48 @@ Split 0 produced 40 result rows and 6,960 predictions under `results/course/smok
 
 **Command** `python -m src.run research-child --config configs/course.yaml --all-splits`.
 
-- [ ] Run the full paired grid on the three subclass holdouts. Use both trained heads on both backbones and CLIP zero-shot. For each setup evaluate MSP and energy across global and within-parent scopes. Evaluate both masked coverages at all three fixed seeds, and full view once.
-- [ ] Save 140 result rows per split, totaling 420 rows with the configured seeds. Reconcile five setups × four score/scope pairs × `(2 × 3 + 1)` coverage/seed conditions. Confirm identical A/B membership and paired masks across comparisons and no score re-fit on A/B.
-- [ ] Save per-image raw scores, `ŝ_K`, truth cohort, and row IDs sufficient to recompute aggregate results. Compare RQ1 by coverage with full view as the common reference. Compare RQ2 within each matched split, model, score, coverage, and seed. Record attained known-validation rates and qualify SFR comparisons when rates differ. Report AUROC as complementary ranking evidence.
+- [x] Run the full paired grid on the three subclass holdouts. Use both trained heads on both backbones and CLIP zero-shot. For each setup evaluate MSP and energy across global and within-parent scopes. Evaluate both masked coverages at all three fixed seeds, and full view once.
+- [x] Save 140 result rows per split, totaling 420 rows with the configured seeds. Reconcile five setups × four score/scope pairs × `(2 × 3 + 1)` coverage/seed conditions. Confirm identical A/B membership and paired masks across comparisons and no score re-fit on A/B.
+- [x] Save per-image raw scores, `ŝ_K`, truth cohort, and row IDs sufficient to recompute aggregate results. Compare RQ1 by coverage with full view as the common reference. Compare RQ2 within each matched split, model, score, coverage, and seed. Record attained known-validation rates and qualify SFR comparisons when rates differ. Report AUROC as complementary ranking evidence.
+
+All 420 result rows were reconstructed from 418,740 evaluation and 237,020 known-validation score rows. The verified outputs, coverage and scope pair tables, and analysis are under `results/course/research-child/`. Run `python -m src.subclass_report results/course/research-child` to repeat the verification and regenerate the report.
 
 ## Task 11. Run the course superclass rotations
 
 **Command** `python -m src.run research-parent --config configs/course.yaml --all-splits`.
 
-- [ ] Run the five classifier setups at full view for each of the three whole-parent holdouts. Fit the parent MSP threshold on that rotation's known validation. Score C versus A+B and report C SFR, AUROC, A/B closed-set routing accuracy, and support. Reconcile 15 parent-only result rows.
-- [ ] Verify that only the two retained parents participate in each classifier and that no descendant of the held-out parent appears in training or prompts. Keep this result table separate from the subclass grid. Use the full-pool folds in Task 12 for competition probabilities. An extra whole-parent holdout inside this rotation would leave one known parent and constant MSP.
+- [x] Run the five classifier setups at full view for each of the three whole-parent holdouts. Fit the parent MSP threshold on that rotation's known validation. Score C versus A+B and report C SFR, AUROC, A/B closed-set routing accuracy, and support. Reconcile 15 parent-only result rows.
+- [x] Verify that only the two retained parents participate in each classifier and that no descendant of the held-out parent appears in training or prompts. Keep this result table separate from the subclass grid. Use the full-pool folds in Task 12 for probability calibration. An extra whole-parent holdout inside this rotation would leave one known parent and constant MSP.
 
-## Task 12. Fit and validate competition probability calibration
+All 15 rows in `results/course/research-parent/results.csv` reconcile with 42,020 evaluation and 5,580 known-validation score rows. The saved fit cache IDs and CLIP text embeddings match the two retained parents and 54 retained subclasses in each rotation. The subclass grid remains under `results/course/research-child/`.
 
-**Files** `src/calibrate.py`, `tests/test_probabilities.py`. **Command** `python -m src.run competition-dev --config configs/course.yaml`. This lane assumes the course allows proxy folds on its labeled training data.
+## Task 12. Fit and validate proxy probability calibration
 
-- [ ] Score the three full-pool proxy folds from Task 3 using fold-specific heads and prompt lists. Use `C` as positive for parent calibration and `A+B` as negative. Use `B` as positive for child calibration and `A` as negative. Within-parent child scoring uses the true retained parent for development rows and each candidate parent for inference. Global child scoring can reuse the same raw score across candidate branches.
-- [ ] Fit a regularized logistic calibrator per classifier setup for the parent score. With 27 novel-child positives, use one pooled child calibrator per setup, score, and scope across all retained parents as the primary estimate. Apply that calibrator to the appropriate score for each candidate branch. Mark dependent outputs as unavailable if either calibrator lacks a required outcome.
-- [ ] Evaluate proxy reliability by fitting on the other two folds and scoring the held-out fold, then refit calibrators on all permitted proxy scores. Save fold membership, score ranges, calibrator settings, estimated probabilities, and reliability results. Report seen-child and novel-child support by true retained parent for each held-out fold and for the pooled fit. Record that the proxy models route among two parents and the final model routes among three, which can shift score distributions.
-- [ ] Pass fitted probabilities into the composition function from Task 6. Preserve an internal numeric class order with novel IDs 3 and 87. Check finite, nonnegative, normalized probabilities, with the novel subclass probability at least as large as the novel superclass probability. Handle independent marginal argmax and the parent-first hard decoder according to their own definitions.
-- [ ] Verify `python -m pytest tests/test_probabilities.py -q`. Include the all-known and all-novel boundaries, shared child calibration across candidate parents for both scopes, support reporting by true parent, missing outcomes, and a case where the two decoding methods disagree.
+**Files** `src/calibrate.py`, `src/competition_dev.py`, `src/proxy_calibration.py`, `src/run.py`, and `tests/test_probabilities.py`. **Command** `python -m src.run competition-dev --config configs/course.yaml`. The run uses local unknown-class validation folds from the labeled training release.
 
-## Task 13. Run full-view competition inference and verify export
+- [x] Score the three full-pool proxy folds from Task 3 using fold-specific heads and prompt lists. Use `C` as positive for parent calibration and `A+B` as negative. Use `B` as positive for child calibration and `A` as negative. Within-parent child scoring uses the true retained parent for development rows and each candidate parent for inference. Global child scoring can reuse the same raw score across candidate branches.
+- [x] Fit a regularized logistic calibrator per classifier setup for the parent score. With 27 novel-child positives, use one pooled child calibrator per setup, score, and scope across all retained parents as the primary estimate. Apply that calibrator to the appropriate score for each candidate branch. Mark dependent outputs as unavailable if either calibrator lacks a required outcome.
+- [x] Evaluate proxy reliability by fitting on the other two folds and scoring the held-out fold, then refit calibrators on all permitted proxy scores. Save fold membership, score ranges, calibrator settings, estimated probabilities, and reliability results. Report seen-child and novel-child support by true retained parent for each held-out fold and for the pooled fit. Record that the proxy models route among two parents and the final model routes among three, which can shift score distributions.
+- [x] Pass fitted probabilities into the composition function from Task 6. Preserve an internal numeric class order with novel IDs 3 and 87. Check finite, nonnegative, normalized probabilities, with the novel subclass probability at least as large as the novel superclass probability. Handle independent marginal argmax and the parent-first hard decoder according to their own definitions.
+- [x] Verify `python -m pytest tests/test_probabilities.py -q`. Include the all-known and all-novel boundaries, shared child calibration across candidate parents for both scopes, support reporting by true parent, missing outcomes, and a case where the two decoding methods disagree.
 
-**Files** `src/competition.py`, `tests/test_competition.py`. **Command** `python -m src.run competition --config configs/course.yaml`.
+The T4 run scored 606 training images and saved five pooled parent calibrators, 20 pooled child calibrators, their held-out fits, and 12,120 composed probability pairs under `results/course/competition-dev/`. The pooled seen/novel child support is 111/7 for bird, 120/7 for dog, and 140/13 for reptile. Task 13 can load the pooled `calibrator` entries from `calibrators.json`.
 
-- [ ] Fit the selected final model and decision thresholds at full view on the complete known hierarchy with its reserved validation. Select the model and score configuration using labeled research and permitted proxy evidence before official test inference. Apply Task 12's probability calibrators and the parent-first hard decoder to every image in the test archive.
-- [ ] Write internal per-image predictions and, where supported, numeric-order 4-entry and 88-entry probability vectors. Validate exactly 11,180 unique archive IDs, no extras or omissions, legal labels, consistent hard predictions, and normalized probability vectors. Use `image,superclass_index,subclass_index` as the observed hard-label schema. The example CSV's 1,197 extra IDs are outside the local archive inference inventory.
-- [ ] Verify the live evaluator's expected image IDs and order, probability file format and class order, label derivation, and metric conventions. Check exact key alignment before export. Generate the official submission only once the current contract is confirmed. Keep local predictions distinct from official results. Use scorer output for official accuracy and cross-entropy because the test archive has no local targets.
-- [ ] Verify `python -m pytest tests/test_competition.py -q`. Test ID mismatch, missing probability support, class ordering, numerical validation, and the final scorer format using an authoritative template when available.
+## Task 13. Run full-view archive inference and verify the local CSVs
+
+**Files** `src/competition.py`, `src/competition_selection.py`, `src/run.py`, and `tests/test_competition.py`. **Command** `python -m src.run competition --config configs/course.yaml`.
+
+- [x] Select the final setup from labeled research and held-out proxy evidence, then fit the complete known hierarchy and reserve known validation for full-view thresholds. Apply the pooled calibrators and parent-first decoder to every archive image.
+- [x] Write per-image hard labels and numeric-order 4-entry and 88-entry probability vectors as local CSVs. Verify exactly 11,180 ordered unique archive IDs, legal and consistent hard labels, and finite normalized probabilities. Use `image,superclass_index,subclass_index` for hard labels. The example CSV's additional 1,197 IDs are outside the archive.
+- [x] Keep measured project accuracy and cross-entropy on labeled held-out proxy examples. Record the evidence and decision rule in `model_selection.json`. The unlabeled archive CSVs document predictions.
+- [x] Verify `python -m pytest tests/test_competition.py -q` on the local inference path, including ID mismatch, missing probability support, class ordering, and numerical validation.
+
+The Tesla T4 run selected flat ViT-B/16 with within-parent energy from 20 candidates. Both gates accepted 576 of 606 reserved validation images. The two plain CSVs are `results/course/competition/predictions.csv` and `results/course/competition/probabilities.csv`.
 
 ## Task 14. Analyze results and package reproducibility
 
 **Files** `notebooks/` or a small analysis script, `results/`, and the final report source and PDF.
 
-- [ ] Plot SFR versus coverage and paired global/within-parent SFR differences across splits and mask seeds. Show AUROC and attained known validation acceptance. Keep the one full-view result per condition when summarizing across seeds. Show superclass rotation results and official full-view metrics separately.
+- [ ] Plot SFR versus coverage and paired global/within-parent SFR differences across splits and mask seeds. Show AUROC and attained known validation acceptance. Keep the one full-view result per condition when summarizing across seeds. Present superclass rotations and labeled proxy accuracy and cross-entropy as additional results.
 - [ ] Retain experiment configs, dependency versions, seeds, manifest hashes, threshold and calibrator outputs, and run commands. Explain the course-only design with a mock verification step, the limitations of occlusion and proxy-to-final calibration, and any known overlap between held-out labels and pretraining.
-- [ ] Write the NeurIPS-format final report with methods, equations or an algorithm box, experiments, limitations, and individual team contributions. Include the code needed to reproduce tables and figures. Verify that each reported number traces to its source run record and that the new environment can reproduce the mock and a selected labeled result.
+- [ ] Prepare the NeurIPS-format final PDF for Gradescope. Follow the recommended 4–6 pages plus references and include methods, equations or an algorithm box, experiments, limitations, and individual contributions. Include reproducibility code with the report package. Verify that each reported number traces to its source run record and that the environment can reproduce the mock and a selected labeled result.

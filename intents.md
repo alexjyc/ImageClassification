@@ -1,6 +1,6 @@
 # Intents — More Evidence, More Confidently Wrong?
 
-The original proposal (`NNDL Project Proposal.pdf`, Sally Go and Yechan Jeon, Columbia NNDL) records the initial research design. This file records the revised intent, including novelty at both label levels and a course-only experiment plan. The shared pipeline passes the CPU mock and real-image T4 smoke test. The full subclass grid is next. See [the implementation guide](CLAUDE.md) for design details and [the task checklist](tasks.md) for progress.
+The original proposal (`NNDL Project Proposal.pdf`, Sally Go and Yechan Jeon, Columbia NNDL) records the initial research design. This file records the revised intent, including novelty at both label levels and a course-only experiment plan. Verification covers the CPU mock, real-image T4 smoke test, full subclass grid, whole-superclass rotations, training-only proxy calibration, and full-view T4 inference. See [the implementation guide](CLAUDE.md) for design details and [the task checklist](tasks.md) for progress.
 
 ## 1. Task
 
@@ -10,7 +10,7 @@ For each image, predict a **superclass** (e.g. bird) and a **subclass** (e.g. ha
 - **B.** Seen superclass and unseen subclass.
 - **C.** Unseen superclass, whose descendants are also unseen.
 
-The course maps novel superclass to ID 3 and novel subclass to ID 87. The live submission format determines how those IDs and the probability vectors are sent to the scorer.
+The course mappings assign novel superclass ID 3 and novel subclass ID 87.
 
 ## 2. The problem we care about
 
@@ -47,15 +47,17 @@ Flat and CLIP zero-shot models sum known subclass probabilities to obtain known 
 
 **Research.** The main subclass runs retain all three superclasses. The primary metric is child SFR, the fraction of B that passes the child novelty threshold. Child AUROC uses B as positives and A as negatives. Both metrics use child scores before superclass rejection. Compare configurations per coverage and summarize variability over paired mask seeds and subclass holdouts. Report superclass novelty separately in the full-view whole-superclass rotations. Superclass SFR is the fraction of C that passes the superclass novelty threshold. Superclass AUROC uses C as positives and A and B as negatives.
 
-Report A, B, and C counts on labeled evaluation splits. Record zero for a verified empty cohort and leave its metrics undefined. Official test cohort counts and metrics are unavailable locally because the archive has no targets. For the closed-set accuracy diagnostics, use the top-down superclass and subclass predictions before either novelty gate. Report superclass accuracy separately on A and B, and known-subclass accuracy on A.
+Report A, B, and C counts on labeled evaluation splits. Record zero for a verified empty cohort and leave its metrics undefined. For the closed-set accuracy diagnostics, use the top-down superclass and subclass predictions before either novelty gate. Report superclass accuracy separately on A and B, and known-subclass accuracy on A.
 
-**Competition.** At 100% input coverage, report overall categorical cross-entropy and overall, seen, and unseen accuracy at both levels. Train the final models with all three seen superclasses and all 87 seen subclasses. The course mappings define the 4 superclass and 88 subclass outputs. Verify the scorer's image IDs, probability encoding and order, and hard-label derivation before export.
+**Labeled proxy evaluation.** Following TA feedback, use the full-view proxy folds to report mean categorical cross-entropy and overall, seen, and unseen accuracy at both levels. At the superclass level, A and B are seen and C is unseen. At the subclass level, A is seen and B and C are unseen. Report accuracy separately for parent-first thresholded decisions and independent marginal argmax at each level.
 
-Cross-entropy uses normalized probabilities that are calibrated separately from the hard-decision thresholds. When course rules allow proxy calibration, build full-view folds from the full three-superclass labeled course training pool. In fold i, hold out superclass i and the subclass pair from research split i under each retained superclass. This gives disjoint scored images and novel-child positive subclass identities across folds. Exclude proxy holdouts from that fold's head training and zero-shot prompts. Fit calibration on out-of-fit scores, keeping official test images outside all fitting. Estimate `q_S` for unseen superclass and `q_C(s)` for unseen subclass conditional on true seen superclass `s`. Evaluate within-superclass scores for each candidate known branch when forming the vectors.
+Cross-entropy uses normalized probabilities calibrated separately from the hard-decision thresholds. In proxy fold i, hold out superclass i and the subclass pair from research split i under each retained superclass. This gives disjoint scored images and novel-child positive subclass identities across folds. Exclude proxy holdouts from the fold's head training and zero-shot prompts, and evaluate calibrators on held-out folds. Estimate `q_S` for unseen superclass and `q_C(s)` for unseen subclass conditional on true seen superclass `s`. Evaluate within-superclass scores for each candidate known branch when forming the vectors.
 
-With 27 novel-child positives, pool out-of-fold child scores across retained superclasses within each classifier setup, score, and scope for the primary child calibrator. Report seen-child and novel-child support by true superclass. Mark probability metrics as unavailable if the permitted proxy data lack seen or unseen examples at a required level.
+With 27 novel-child positives, pool out-of-fold child scores across retained superclasses within each classifier setup, score, and scope for the primary child calibrator. Report seen-child and novel-child support by true superclass. Mark probability metrics as unavailable if the proxy data lack seen or unseen examples at a required level.
 
 Internally, `P(s) = (1 − q_S) p_K(s)` for known superclass `s`, and `P(U_S) = q_S` for superclass novelty. A known subclass `c` with parent `s` receives `P(c) = P(s)(1 − q_C(s)) p_K(c | s)`. The novel subclass bucket receives `P(U_C) = q_S + Σ_s P(s) q_C(s)`. Here `p_K` denotes normalized probabilities over known labels in the relevant scope.
+
+**Unlabeled archive inference.** Use the selected full-view model with all three known superclasses and 87 known subclasses. The T4 run produced local CSV outputs for all 11,180 archive images, with parent-first hard labels and numeric-order 4-entry and 88-entry probability vectors. The archive has no targets, so its cohort counts, accuracy, and cross-entropy are unavailable.
 
 ## 6. Commitments (non-negotiable for validity)
 
@@ -72,8 +74,8 @@ Internally, `P(s) = (1 − q_S) p_K(s)` for known superclass `s`, and `P(U_S) = 
 
 1. **Small mock test.** Use a deterministic fixture with all three novelty cases to check masking, routing, calibration, and metrics. Follow with a small course-data smoke test of the real pretrained wrappers. Use these runs to verify implementation behavior.
 2. **Course subclass research.** Hold out selected subclasses within bird, dog, and reptile and reserve known validation from retained labels. Compare the two frozen backbones with flat and hierarchical heads, plus CLIP zero-shot, across MSP and energy, both child scoring scopes, and all three coverage levels.
-3. **Course superclass research.** Hold out one entire superclass per rotation and rotate across all three. Retain seen and unseen subclass examples under the two known superclasses for parent novelty evaluation at full coverage. Keep these rotations separate from competition calibration.
-4. **Competition.** Fit full-view models with the complete known hierarchy. Use full-pool proxy development folds for probability calibration if allowed. Use the unlabeled test archive for inference and verify the submission format before export.
+3. **Course superclass research.** Hold out one entire superclass per rotation and rotate across all three. Retain seen and unseen subclass examples under the two known superclasses for parent novelty evaluation at full coverage. Use separate full-pool proxy folds to fit probability calibrators and measure labeled proxy performance.
+4. **Full-view archive inference.** Select the model using labeled evidence, fit it on the complete known hierarchy with known validation reserved, and run it on the unlabeled archive.
 
 ## 8. Known limitations we accept up front
 
@@ -81,14 +83,13 @@ Internally, `P(s) = (1 − q_S) p_K(s)` for known superclass `s`, and `P(U_S) = 
 - **Superclasses with one known subclass.** Within-superclass MSP is always zero for images routed to such a branch, so that score cannot rank novelty within it.
 - **Backbone comparison.** The frozen checkpoints differ in both pretraining data and objective. Results compare the checkpoints as a whole.
 - **Pretraining overlap (our addition).** The supervised ViT saw ImageNet-1k labels, which include many dog, bird, and reptile classes, and CLIP's pretraining data is broad. Held-out labels may overlap with the backbone's pretraining data. We check and report overlap where pretraining labels are available.
-- **Calibration limits.** Standard confidence calibration [1] adjusts confidence on average. Proxy folds route among two known superclasses and the final competition model routes among three, so assess proxy reliability and report the transfer limitation. A nested parent holdout inside a two-superclass research rotation leaves one known superclass and makes MSP constant.
+- **Calibration limits.** Standard confidence calibration [1] adjusts confidence on average. Proxy folds route among two known superclasses and the final archive model routes among three, so assess proxy reliability and report the transfer limitation. A nested parent holdout inside a two-superclass research rotation leaves one known superclass and makes MSP constant.
 - BREEDS [5] is a closely related subpopulation-shift benchmark. Our focus differs: we ask whether models *recognize* such failures as uncertain.
 
 ## 9. Non-goals
 
 - Backbone fine-tuning or architecture search.
 - New OOD detection methods beyond MSP/energy with global/within-superclass scope.
-- Maximizing leaderboard accuracy as an end in itself.
 
 ## 10. What a result looks like
 
@@ -96,6 +97,12 @@ Internally, `P(s) = (1 − q_S) p_K(s)` for known superclass `s`, and `P(U_S) = 
 - **RQ2 "yes"** if scoring within `ŝ_K` lowers SFR compared with global scoring at the matched known-validation acceptance target. Compare both scopes on paired images from the same holdout split with the same backbone, head, score, coverage, and mask seed. AUROC provides complementary evidence about how well each score ranks unseen subclasses above seen ones.
 - For both RQs, report attained known-validation acceptance rates and qualify SFR comparisons when the attained rates differ across conditions.
 - Null or reversed results are valid findings and get reported as such.
+
+## 11. Final report
+
+Submit a NeurIPS-format PDF and the code needed to reproduce the experiments through Gradescope. The recommended length is 4–6 pages plus references. Include comprehensive methods, experiments, discussion of the results, and each team member's contributions. [Course project handout, §§1–2](<../Project Handout.pdf>)
+
+The rubric weights Quality 40%, Clarity 30%, Originality 25%, and Significance 5%. Full Quality marks require at least one of an algorithm box, equations describing the model, or a theorem or formally stated conjecture. [Course project handout, §4](<../Project Handout.pdf>)
 
 ## References (from proposal)
 

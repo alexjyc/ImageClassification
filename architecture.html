@@ -89,9 +89,9 @@ ol.inv li { margin-bottom: 6px; }
   </div>
 
   <h2>Model pipeline design</h2>
-  <p>Tasks 1–9 verify the shared pipeline with an offline CPU mock and a real-image course smoke run on a Tesla T4. Task 10 runs the full subclass grid. See the <a href="tasks.md">implementation checklist</a> for progress.</p>
+  <p>Verification covers the CPU mock, real-image T4 smoke run, subclass grid, whole-superclass rotations, training-only proxy calibration, and full-view T4 inference. See the <a href="tasks.md">implementation checklist</a> for progress.</p>
   <div class="card diagram">
-    <svg viewBox="0 0 980 470" role="img" aria-label="Train heads once on full known-class images with a frozen backbone. Evaluate at nested coverages with fixed classifiers. Choose the best known superclass and score superclass and subclass novelty. Set hard thresholds on matched known validation scores. Apply the thresholds to raw scores for research SFR and parent-first hard decisions. The full-view competition evaluation uses separate novelty probability calibration.">
+    <svg viewBox="0 0 980 470" role="img" aria-label="Train heads once on full known-class images with a frozen backbone. Evaluate at nested coverages with fixed classifiers. Choose the best known superclass and score superclass and subclass novelty. Set hard thresholds on matched known validation scores. Apply the thresholds to raw scores for research SFR and parent-first hard decisions. Calibrate full-view novelty probabilities on labeled proxy folds and apply the pooled calibrators to archive inference.">
       <defs>
         <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>
       </defs>
@@ -178,9 +178,9 @@ ol.inv li { margin-bottom: 6px; }
       <text x="607" y="430" text-anchor="middle" font-size="12" class="t-muted">choose child within accepted parent</text>
 
       <rect class="box box-warn" x="745" y="360" width="215" height="84" rx="8"/>
-      <text x="852" y="388" text-anchor="middle" font-size="14" font-weight="600">Competition probabilities</text>
+      <text x="852" y="388" text-anchor="middle" font-size="14" font-weight="600">Calibrated probabilities</text>
       <text x="852" y="410" text-anchor="middle" font-size="12">apply proxy-fitted calibrators</text>
-      <text x="852" y="430" text-anchor="middle" font-size="12" class="t-muted">accuracy · cross-entropy</text>
+      <text x="852" y="430" text-anchor="middle" font-size="12" class="t-muted">proxy metrics · archive vectors</text>
 
       <path class="arrow" d="M816,296 V310 H127 V358"/>
       <text x="135" y="342" font-size="11" class="t-muted">test scores</text>
@@ -206,12 +206,12 @@ ol.inv li { margin-bottom: 6px; }
   <h2>Open-set cases</h2>
   <div class="card tablewrap">
     <table>
-      <tr><th>True superclass</th><th>True subclass</th><th>Target at each level</th></tr>
-      <tr><td>Seen</td><td>Seen</td><td>Known superclass and known subclass</td></tr>
-      <tr><td>Seen</td><td>Unseen</td><td>Known superclass and <span class="m">U<sub>C</sub></span></td></tr>
-      <tr><td>Unseen</td><td>Unseen by construction</td><td><span class="m">U<sub>S</sub></span> and <span class="m">U<sub>C</sub></span></td></tr>
+      <tr><th>Case</th><th>True superclass</th><th>True subclass</th><th>Target at each level</th></tr>
+      <tr><td>A</td><td>Seen</td><td>Seen</td><td>Known superclass and known subclass</td></tr>
+      <tr><td>B</td><td>Seen</td><td>Unseen</td><td>Known superclass and <span class="m">U<sub>C</sub></span></td></tr>
+      <tr><td>C</td><td>Unseen</td><td>Unseen by construction</td><td><span class="m">U<sub>S</sub></span> and <span class="m">U<sub>C</sub></span></td></tr>
     </table>
-    <p class="note" style="margin-top:10px">The course mappings assign U<sub>S</sub> ID 3 and U<sub>C</sub> ID 87. Verify the submission format before export.</p>
+    <p class="note" style="margin-top:10px">The course mappings assign U<sub>S</sub> ID 3 and U<sub>C</sub> ID 87.</p>
   </div>
 
   <h2>Coverage masks (RQ1)</h2>
@@ -263,27 +263,27 @@ ol.inv li { margin-bottom: 6px; }
       <tr><td>Superclass novelty</td><td>Report superclass SFR and AUROC using <span class="m">u<sub>S</sub></span> and <span class="m">τ<sub>S</sub></span> for SFR</td><td>Unseen superclasses as positives, all true seen-superclass cases as negatives</td></tr>
       <tr><td>Closed-set accuracy</td><td>Before rejection, check ŝ<sub>K</sub> and the known child chosen within ŝ<sub>K</sub></td><td>Superclass accuracy separately for seen and unseen subclasses of seen superclasses. Subclass accuracy for seen subclasses.</td></tr>
     </table>
-    <p class="note" style="margin-top:10px">For RQ2, compare paired SFR on the same hold-out split at the same known acceptance target. AUROC complements the SFR comparison. Log attained known-validation acceptance per gate and qualify SFR comparisons across scopes or coverages when the attained rates differ. Record cohort counts and omit estimates that lack a required cohort.</p>
+    <p class="note" style="margin-top:10px">For RQ2, compare paired SFR on the same hold-out split at the same known acceptance target. AUROC complements the SFR comparison. Log attained known-validation acceptance per gate and qualify SFR comparisons across scopes or coverages when the attained rates differ. Report A, B, and C counts and omit estimates that lack a required cohort.</p>
   </div>
 
-  <h2>Competition probabilities and metrics</h2>
+  <h2>Labeled proxy probabilities and metrics</h2>
   <div class="card">
-    <p>Use full, unmasked images (ρ = 1) for the primary competition evaluation. Hard thresholds target known acceptance. Cross-entropy uses a probability vector at each level. The proposed design calibrates the novel class probabilities used in those vectors.</p>
+    <p>Use full, unmasked images (ρ = 1) for the labeled proxy evaluation. Hard thresholds target known acceptance. Cross-entropy uses calibrated probability vectors at both levels.</p>
     <p>Let <span class="m">q<sub>S</sub></span> be the probability that the superclass is novel, and <span class="m">q<sub>C</sub>(s)</span> the probability that the subclass is novel given that the true superclass is the known class s. For scoped probability calibration, score each candidate s within its own subclass set. The global score can be shared across candidates.</p>
     <div class="formula">P(s) = (1 − q<sub>S</sub>) p<sub>K</sub>(s|x) &nbsp;·&nbsp; P(U<sub>S</sub>) = q<sub>S</sub></div>
     <div class="formula">P(c) = P(s(c)) (1 − q<sub>C</sub>(s(c))) p<sub>K</sub>(c|s(c),x)</div>
     <div class="formula">P(U<sub>C</sub>) = q<sub>S</sub> + Σ<sub>s</sub> P(s) q<sub>C</sub>(s)</div>
     <p class="note">The internal collapsed subclass label receives mass from novel superclasses and novel subclasses under known superclasses.</p>
-    <p>Where the competition permits it, build full-view proxy development folds from the full three-superclass labeled training pool. Fold i holds out superclass i and the subclass pair from research split i under each retained superclass. This gives disjoint scored images and novel-subclass positive identities across folds. Fit probability calibration on out-of-fit scores. Exclude held-out labels from each fold’s head training and CLIP prompts, and keep all official test images outside fitting. The final model routes among three known superclasses, so report the calibration transfer limitation.</p>
+    <p>Build proxy folds from the labeled training pool. Fold i holds out superclass i and the subclass pair from research split i under each retained superclass. This gives disjoint scored images and novel-subclass positive identities across folds. Fit calibrators on out-of-fit scores and evaluate them on held-out folds. Exclude proxy holdouts from each fold’s head training and CLIP prompts. The archive model routes among three known superclasses and proxy folds route among two, so report the calibration transfer limitation.</p>
     <p class="note">With 27 novel-subclass positives, fit a pooled subclass calibrator across retained superclasses within each classifier, score, and scope. Report seen and novel subclass counts by true superclass. If a required calibrator lacks either outcome, metrics that depend on its probabilities are unavailable.</p>
   </div>
   <div class="card tablewrap" style="margin-top:12px">
     <table>
-      <tr><th>Level</th><th>Competition metrics</th><th>Probability vector</th></tr>
-      <tr><td>Superclass</td><td>Overall, seen, and unseen accuracy. Overall categorical cross-entropy.</td><td>4 entries · novel ID 3</td></tr>
-      <tr><td>Subclass</td><td>Overall, seen, and unseen accuracy. Overall categorical cross-entropy.</td><td>88 entries · novel ID 87</td></tr>
+      <tr><th>Level</th><th>Labeled proxy metrics</th><th>Cohorts</th></tr>
+      <tr><td>Superclass</td><td>Overall, seen, and unseen accuracy. Mean categorical cross-entropy.</td><td>Seen A and B · unseen C</td></tr>
+      <tr><td>Subclass</td><td>Overall, seen, and unseen accuracy. Mean categorical cross-entropy.</td><td>Seen A · unseen B and C</td></tr>
     </table>
-    <p class="note" style="margin-top:10px">Verify the official scorer’s expected image IDs, probability format and order, averaging, and hard-label derivation. A probability-only scorer may select superclass and subclass labels independently. The hard decisions above are internally consistent.</p>
+    <p class="note" style="margin-top:10px">Following TA feedback, report the labeled proxy accuracy of parent-first thresholded decisions and independent marginal argmax separately at both levels.</p>
   </div>
 
   <h2>Experiment order</h2>
@@ -291,8 +291,8 @@ ol.inv li { margin-bottom: 6px; }
     <ol class="inv">
       <li><strong>Small mock test.</strong> Use a deterministic CPU fixture with all three cases to verify the shared pipeline, then run a small smoke test with real course images and the pretrained wrappers.</li>
       <li><strong>Course subclass research.</strong> Retain bird, dog, and reptile. Hold out selected subclasses within each for RQ1 and RQ2. Reserve known validation and labeled seen-subclass evaluation images from the retained classes.</li>
-      <li><strong>Course superclass research.</strong> Rotate the held-out superclass across all three. Use cases A and B from the two retained superclasses and case C from the held-out one. Run the five classifier setups at full coverage for superclass novelty. Use separate full-pool proxy folds for competition probability calibration.</li>
-      <li><strong>Competition.</strong> Fit on all seen labels with known validation reserved and infer on the unlabeled test archive at full coverage. Use archive image IDs for inference and verify the live scorer contract before export.</li>
+      <li><strong>Course superclass research.</strong> Rotate the held-out superclass across all three. Use cases A and B from the two retained superclasses and case C from the held-out one. Run the five classifier setups at full coverage for superclass novelty. Use separate full-pool proxy folds for probability calibration and labeled proxy evaluation.</li>
+      <li><strong>Full-view archive inference.</strong> Select the model using labeled evidence and fit on all 3 known superclasses and 87 known subclasses with known validation reserved. The T4 run produced local CSVs with parent-first hard labels and numeric-order 4-entry and 88-entry probability vectors for all 11,180 unlabeled archive images. Cohort counts and performance metrics require labels.</li>
     </ol>
     <p class="note" style="margin-top:10px">See <a href="tasks.md">the implementation checklist</a> for dependencies and acceptance checks.</p>
   </div>
@@ -318,32 +318,39 @@ ol.inv li { margin-bottom: 6px; }
       <li>Backbones frozen; only heads train.</li>
       <li>Heads trained once on full images; never retrained per ρ.</li>
       <li>Use the same nested masking procedure on known validation and all test groups.</li>
-      <li>Fit hard thresholds on known validation only. Fit probability calibrators on approved development data. Reserve every official evaluation example for evaluation.</li>
+      <li>Fit hard thresholds on known validation only. Fit probability calibrators on labeled proxy folds. Use the unlabeled archive exclusively for inference.</li>
       <li>Exclude final novel classes and examples from fitting and zero-shot prompts.</li>
       <li>Reuse only the coverage idea from the prior CS 4995 project.</li>
     </ol>
+  </div>
+
+  <h2>Final report</h2>
+  <div class="card">
+    <p>Submit a NeurIPS-format PDF and reproducibility code through Gradescope. The recommended length is 4–6 pages plus references. Explain the methods and experiments, discuss the results, and list each team member’s contributions. <a href="../Project%20Handout.pdf">Course project handout, §§1–2</a></p>
+    <p>The rubric weights Quality 40%, Clarity 30%, Originality 25%, and Significance 5%. Full Quality marks require an algorithm box, equations describing the model, or a theorem or formally stated conjecture. <a href="../Project%20Handout.pdf">Course project handout, §4</a></p>
   </div>
 
   <h2>Implementation by module</h2>
   <div class="card tablewrap">
     <table>
       <tr><th>Module</th><th>Responsibility</th></tr>
-      <tr><th colspan="2">Implemented in Tasks 1–9</th></tr>
       <tr><td class="m">src/config.py</td><td>Load and validate run presets, resolve paths, and save run settings</td></tr>
       <tr><td class="m">src/data/course.py</td><td>Read and audit course images, labels, and the class hierarchy</td></tr>
       <tr><td class="m">src/data/mock.py</td><td>Deterministic in-memory RGB fixture with all three novelty cases</td></tr>
-      <tr><td class="m">src/data/splits.py</td><td>Build and persist research, proxy, and competition manifests with stable identities</td></tr>
+      <tr><td class="m">src/data/splits.py</td><td>Build and persist research, proxy, and archive manifests with stable identities</td></tr>
       <tr><td class="m">src/masking.py</td><td>Nested patch masks via per-(image, seed) permutation</td></tr>
       <tr><td class="m">src/backbones.py</td><td>Frozen ViT / CLIP wrappers</td></tr>
       <tr><td class="m">src/features.py</td><td>Cache by dataset revision, split identity, partition role, ordered image IDs, checkpoint, device, preprocessing, coverage and effective mask seed</td></tr>
       <tr><td class="m">src/heads.py</td><td>Flat, hierarchical, CLIP zero-shot</td></tr>
       <tr><td class="m">src/scores.py</td><td>Superclass MSP and subclass MSP / energy × global / within ŝ<sub>K</sub></td></tr>
-      <tr><td class="m">src/calibrate.py</td><td>Known-validation thresholds, parent-first decoding, and probability composition. Task 12 adds proxy-calibrator fitting.</td></tr>
-      <tr><td class="m">src/metrics.py</td><td>Subclass research SFR and AUROC, superclass novelty metrics, competition accuracy and cross-entropy</td></tr>
-      <tr><td class="m">src/run.py</td><td>Mock, course data audit, and capped real-image smoke commands</td></tr>
-      <tr><th colspan="2">Planned</th></tr>
-      <tr><td class="m">src/competition.py</td><td>Full-view prediction validation and submission adapter</td></tr>
-      <tr><td class="m">src/run.py</td><td>Full course research grid and competition commands</td></tr>
+      <tr><td class="m">src/calibrate.py</td><td>Known-validation thresholds, parent-first decoding, logistic calibration, and probability composition</td></tr>
+      <tr><td class="m">src/metrics.py</td><td>Subclass research SFR and AUROC, superclass novelty metrics, and labeled accuracy and cross-entropy</td></tr>
+      <tr><td class="m">src/run.py</td><td>Mock, course data audit, real-image smoke, research holdouts, proxy calibration, and archive inference</td></tr>
+      <tr><td class="m">src/competition_dev.py</td><td>Proxy scores and held-out composed probabilities</td></tr>
+      <tr><td class="m">src/proxy_calibration.py</td><td>Held-out and pooled calibrator fits, reliability, and support</td></tr>
+      <tr><td class="m">src/subclass_report.py</td><td>Recompute the subclass metrics from per-image scores and generate paired coverage and scope comparisons</td></tr>
+      <tr><td class="m">src/competition_selection.py</td><td>Choose the final configuration from labeled proxy and research evidence</td></tr>
+      <tr><td class="m">src/competition.py</td><td>Validate archive IDs and export local hard-label and probability files</td></tr>
     </table>
   </div>
 </main>

@@ -1,11 +1,13 @@
-"""Audit the course release and run the mock or real-image pipeline checks."""
+"""Audit the course release, check the pipeline, or run research holdouts."""
 
 import argparse
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import nullcontext
 import csv
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from functools import partial
+import gzip
 from importlib.metadata import version
 import json
 from math import isfinite
@@ -18,14 +20,16 @@ from PIL import Image
 from torch import nn
 
 from src.backbones import FrozenBackbone, load_clip, load_supervised_vit, require_device
-from src.calibrate import HardPredictions, compose_probabilities, decode_predictions, fit_threshold
+from src.calibrate import (
+    HardPredictions, calibrated_probabilities, compose_probabilities, decode_predictions, fit_threshold,
+)
 from src.config import RunConfig, load_config
 from src.data.course import (
-    CourseHierarchy, ImageRecord, NOVEL_SUBCLASS_ID, NOVEL_SUPERCLASS_ID, audit_course_data,
+    CourseData, CourseHierarchy, ImageRecord, NOVEL_SUBCLASS_ID, NOVEL_SUPERCLASS_ID, audit_course_data,
     open_course_data,
 )
 from src.data.mock import build_mock_course
-from src.data.splits import SplitManifest, build_course_splits
+from src.data.splits import SplitManifest, SplitRow, build_course_splits
 from src.features import extract_features
 from src.heads import (
     CLIPZeroShot, ClassifierOutput, ClassLayout, FlatHead, HierarchicalHead, fit_heads,
@@ -40,6 +44,18 @@ SCORES: tuple[Score, ...] = ("msp", "energy")
 SCOPES: tuple[Scope, ...] = ("global", "within-parent")
 MOCK_HEAD_EPOCHS = 2
 SMOKE_HEAD_EPOCHS = 2
+RESEARCH_HEAD_EPOCHS = 20
+COURSE_TEST_IMAGES = 11180
+
+
+@dataclass(frozen=True)
+class ConditionScores:
+    metrics: dict
+    routing: Routing
+    child_scores: torch.Tensor | None
+    predictions: HardPredictions
+    validation_routing: Routing
+    validation_child_scores: torch.Tensor | None
 
 
 def evaluate_condition(
@@ -47,16 +63,47 @@ def evaluate_condition(
     evaluation: ClassifierOutput,
     records: Sequence[ImageRecord],
     classifier_kind: ClassifierKind,
-) -> Iterator[tuple[dict, Routing, torch.Tensor, HardPredictions]]:
-    """Evaluate all child scores and scopes at one matched coverage and seed."""
+    *,
+    parent_only: bool = False,
+) -> Iterator[ConditionScores]:
+    """Evaluate novelty scores at one matched coverage and seed."""
     validation_routing = route_parent(validation)
     evaluation_routing = route_parent(evaluation)
     parent_gate = fit_threshold(validation_routing.parent_score)
+    if parent_only:
+        predictions = decode_predictions(
+            evaluation.layout, evaluation_routing, None,
+            parent_threshold=parent_gate, child_threshold=None,
+        )
+        metrics = research_metrics(
+            records, evaluation.layout, evaluation_routing, parent_threshold=parent_gate,
+        )
+        row = {
+            "score": "msp",
+            "scope": "global",
+            "parent_threshold": parent_gate.value if parent_gate is not None else None,
+            "parent_validation_support": parent_gate.support if parent_gate is not None else 0,
+            "parent_validation_acceptance": metrics.parent_validation_acceptance,
+            "support_a": metrics.counts.a,
+            "support_b": metrics.counts.b,
+            "support_c": metrics.counts.c,
+            "parent_sfr": metrics.parent_sfr,
+            "parent_auroc": metrics.parent_auroc,
+            "parent_accuracy_a": metrics.parent_accuracy_a,
+            "parent_accuracy_b": metrics.parent_accuracy_b,
+            "predicted_novel_parent": (
+                (predictions.parent_ids == NOVEL_SUPERCLASS_ID).count_nonzero().item()
+                if predictions.parent_ids is not None else None
+            ),
+        }
+        yield ConditionScores(row, evaluation_routing, None, predictions, validation_routing, None)
+        return
     for score in SCORES:
         validation_scores = score_children(validation, classifier_kind=classifier_kind, score=score)
         evaluation_scores = score_children(evaluation, classifier_kind=classifier_kind, score=score)
         for scope in SCOPES:
-            child_gate = fit_threshold(validation_scores.select(scope, validation_routing.parent_index))
+            validation_child_scores = validation_scores.select(scope, validation_routing.parent_index)
+            child_gate = fit_threshold(validation_child_scores)
             child_scores = evaluation_scores.select(scope, evaluation_routing.parent_index)
             predictions = decode_predictions(
                 evaluation.layout,
@@ -92,7 +139,18 @@ def evaluate_condition(
                     if predictions.leaf_ids is not None else None
                 ),
             }
-            yield row, evaluation_routing, child_scores, predictions
+            yield ConditionScores(
+                row, evaluation_routing, child_scores, predictions,
+                validation_routing, validation_child_scores,
+            )
+
+
+def _coverage_conditions(config: RunConfig) -> list[tuple[float, int | None]]:
+    return [
+        (coverage, seed)
+        for coverage in COVERAGES
+        for seed in ((None,) if coverage == 1.0 else dict.fromkeys(config.mask_seeds))
+    ]
 
 
 def load_classifier_checkpoint(
@@ -118,6 +176,26 @@ def load_classifier_checkpoint(
     return model.to(device).eval()
 
 
+def _store_classifier_checkpoint(
+    path: Path, model: nn.Module, kind: ClassifierKind, backbone: FrozenBackbone,
+    manifest: SplitManifest, input_dim: int, device: str,
+) -> nn.Module:
+    layout = model.layout
+    torch.save({
+        "backbone": backbone.checkpoint,
+        "classifier": kind,
+        "split_identity": manifest.identity,
+        "input_dim": input_dim,
+        "parent_ids": layout.superclasses.to_official,
+        "leaf_ids": layout.subclasses.to_official,
+        "parent_by_child": layout.parent_by_child,
+        "state_dict": {key: value.cpu() for key, value in model.state_dict().items()},
+    }, path)
+    restored = load_classifier_checkpoint(path, layout, split_identity=manifest.identity, device=device)
+    torch.testing.assert_close(restored.state_dict(), model.state_dict(), rtol=0, atol=0)
+    return restored
+
+
 def _run_learned_heads(
     config: RunConfig,
     hierarchy: CourseHierarchy,
@@ -129,11 +207,14 @@ def _run_learned_heads(
     head_epochs: int,
     conditions: Sequence[tuple[float, int | None]] | None = None,
     zero_shot: CLIPZeroShot | None = None,
-    prediction_rows: list[dict] | None = None,
+    write_scores: Callable[[Iterable[dict]], None] | None = None,
+    include_validation_scores: bool = False,
+    capture_outputs: Callable[[ClassifierKind, ClassifierOutput, ClassifierOutput], None] | None = None,
 ) -> list[dict]:
     """Fit once on full views, then score matched validation and evaluation features."""
     fit_records = [row.image for row in manifest.rows if row.role == "fit"]
-    validation_records = [row.image for row in manifest.rows if row.role == "known_val"]
+    validation_rows = [row for row in manifest.rows if row.role == "known_val"]
+    validation_records = [row.image for row in validation_rows]
     evaluation_rows = [row for row in manifest.rows if row.role == "eval"]
     evaluation_records = [row.image for row in evaluation_rows]
     extract = partial(
@@ -161,35 +242,19 @@ def _run_learned_heads(
     if zero_shot is not None:
         classifiers["clip-zero-shot"] = zero_shot.to(config.device)
 
-    if prediction_rows is not None:
+    if write_scores is not None or capture_outputs is not None:
         directory = config.output_root / "checkpoints"
         directory.mkdir(parents=True, exist_ok=True)
         backbone_name = backbone.checkpoint.replace(":", "-").replace("/", "-")
-        layout = flat.layout
         for kind, model in classifiers.items():
             path = directory / f"{backbone_name}.{kind}.pt"
-            torch.save({
-                "backbone": backbone.checkpoint,
-                "classifier": kind,
-                "split_identity": manifest.identity,
-                "input_dim": fit_features.embeddings.shape[1],
-                "parent_ids": layout.superclasses.to_official,
-                "leaf_ids": layout.subclasses.to_official,
-                "parent_by_child": layout.parent_by_child,
-                "state_dict": {key: value.cpu() for key, value in model.state_dict().items()},
-            }, path)
-            restored = load_classifier_checkpoint(
-                path, layout, split_identity=manifest.identity, device=config.device,
+            classifiers[kind] = _store_classifier_checkpoint(
+                path, model, kind, backbone, manifest, fit_features.embeddings.shape[1], config.device,
             )
-            torch.testing.assert_close(restored.state_dict(), model.state_dict(), rtol=0, atol=0)
-            classifiers[kind] = restored
 
     if conditions is None:
-        conditions = [
-            (coverage, seed)
-            for coverage in COVERAGES
-            for seed in ((None,) if coverage == 1.0 else dict.fromkeys(config.mask_seeds))
-        ]
+        conditions = _coverage_conditions(config)
+    parent_only = manifest.profile == "research-parent"
     rows = []
     for coverage, seed in conditions:
         evaluation = features(
@@ -210,41 +275,68 @@ def _run_learned_heads(
                     "coverage": coverage,
                     "mask_seed": seed,
                 }
-                for metrics, routing, child_scores, predictions in evaluate_condition(
-                    classifier(validation), classifier(evaluation), evaluation_records, kind
+                validation_output, evaluation_output = classifier(validation), classifier(evaluation)
+                if capture_outputs is not None:
+                    capture_outputs(kind, validation_output, evaluation_output)
+                    continue
+                for scores in evaluate_condition(
+                    validation_output, evaluation_output, evaluation_records, kind, parent_only=parent_only,
                 ):
+                    metrics = scores.metrics
+                    if parent_only:
+                        metrics["held_out_parent_id"] = manifest.split_index
                     if not all(isfinite(value) for value in metrics.values() if isinstance(value, float)):
                         raise ValueError(f"Nonfinite metrics for {backbone.checkpoint} {kind}")
                     rows.append({**condition, **metrics})
-                    if prediction_rows is not None:
-                        prediction_rows.extend(_prediction_rows(
-                            {**condition, "score": metrics["score"], "scope": metrics["scope"]},
-                            evaluation_rows, routing, child_scores, predictions,
+                    if write_scores is not None:
+                        key = {**condition, "score": metrics["score"], "scope": metrics["scope"]}
+                        layout = evaluation_output.layout
+                        write_scores(_score_rows(
+                            key, evaluation_rows, layout, scores.routing, scores.child_scores,
+                            scores.predictions,
                         ))
+                        if include_validation_scores:
+                            write_scores(_score_rows(
+                                key, validation_rows, layout, scores.validation_routing,
+                                scores.validation_child_scores,
+                            ))
     return rows
 
 
-def _prediction_rows(condition, evaluation_rows, routing, child_scores, predictions):
-    if predictions.parent_ids is None or predictions.leaf_ids is None:
-        raise ValueError("Exporting smoke predictions requires fitted validation gates")
-    for row, parent_score, child_score, parent_id, leaf_id in zip(
-        evaluation_rows, routing.parent_score.tolist(), child_scores.tolist(),
-        predictions.parent_ids.tolist(), predictions.leaf_ids.tolist(), strict=True,
+def _score_rows(
+    condition: dict, rows: Sequence[SplitRow], layout: ClassLayout, routing: Routing,
+    child_scores: torch.Tensor | None, predictions: HardPredictions | None = None,
+) -> Iterator[dict]:
+    parent_ids = predictions.parent_ids if predictions is not None else None
+    leaf_ids = predictions.leaf_ids if predictions is not None else None
+    for row, parent_score, child_score, parent, leaf, parent_id, leaf_id in zip(
+        rows, routing.parent_score.tolist(),
+        child_scores.tolist() if child_scores is not None else [None] * len(rows),
+        routing.parent_index.tolist(), routing.child_index.tolist(),
+        parent_ids.tolist() if parent_ids is not None else [None] * len(rows),
+        leaf_ids.tolist() if leaf_ids is not None else [None] * len(rows), strict=True,
     ):
-        if not (isfinite(parent_score) and isfinite(child_score)):
+        if not isfinite(parent_score) or (child_score is not None and not isfinite(child_score)):
             raise ValueError(f"Nonfinite novelty score for {row.image.image_id}")
-        yield {
+        score_row = {
             **condition,
+            "role": row.role,
             "image_partition": row.image.partition,
             "image_filename": row.image.filename,
             "cohort": row.cohort,
             "true_parent_id": row.image.superclass_index,
             "true_leaf_id": row.image.subclass_index,
             "parent_score": parent_score,
-            "child_score": child_score,
-            "predicted_parent_id": parent_id,
-            "predicted_leaf_id": leaf_id,
         }
+        if child_score is not None:
+            score_row["child_score"] = child_score
+        score_row["routed_parent_id"] = layout.superclasses.to_official[parent]
+        if child_score is not None:
+            score_row["routed_leaf_id"] = layout.subclasses.to_official[leaf]
+        score_row["predicted_parent_id"] = parent_id
+        if child_score is not None:
+            score_row["predicted_leaf_id"] = leaf_id
+        yield score_row
 
 
 def _probability_check(hierarchy: CourseHierarchy, manifest: SplitManifest) -> dict:
@@ -351,33 +443,51 @@ def _smoke_manifest(source: SplitManifest) -> SplitManifest:
     return replace(source, rows=tuple(rows))
 
 
-def run_research_smoke(config: RunConfig, split_index: int) -> Path:
-    """Run both pretrained backbones on a capped subclass split and two views."""
-    if config.data_root is None or config.checkpoints is None:
-        raise ValueError("The course smoke test requires a course release and checkpoints")
-    started = perf_counter()
-    device = require_device(config.device)
-    cuda = device.type == "cuda"
-    driver = None
-    if cuda:
-        driver = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
-            text=True, timeout=10,
-        ).splitlines()[0].strip()
-    conditions = ((1.0, None), (0.5, config.mask_seeds[0]))
-    output = config.output_root / "smoke" / f"research-child-{split_index}"
-    config = replace(config, output_root=output, mask_seeds=(config.mask_seeds[0],))
-    result_rows, prediction_rows, backbone_stats = [], [], []
+def _csv_score_writer(stream) -> Callable[[Iterable[dict]], None]:
+    writer = None
 
-    with open_course_data(config.data_root, include_test=False) as course:
-        source = next(
-            manifest for manifest in build_course_splits(course, split_seed=config.split_seed)
-            if manifest.profile == "research-child" and manifest.split_index == split_index
+    def write(rows: Iterable[dict]) -> None:
+        nonlocal writer
+        for row in rows:
+            if writer is None:
+                writer = csv.DictWriter(stream, fieldnames=list(row))
+                writer.writeheader()
+            writer.writerow(row)
+
+    return write
+
+
+def _load_course_models(config, course, manifest, load):
+    backbone = load(config.checkpoints, config.device)
+    zero_shot = None
+    if load is load_clip:
+        zero_shot = CLIPZeroShot.from_split(
+            backbone, course.hierarchy, manifest, model_name=config.checkpoints.clip_model,
+            prompt_template=config.prompt_template,
         )
-        manifest = _smoke_manifest(source)
-        dataset = f"course-train:{course.image_revision(row.image for row in manifest.rows)}"
-        config.write_resolved(output)
-        manifest_path = manifest.write(output / "manifests")
+    return backbone, zero_shot
+
+
+def _run_course_split(
+    config: RunConfig, course: CourseData, source: SplitManifest, dataset: str,
+    conditions: Sequence[tuple[float, int | None]], device: torch.device,
+    hardware: dict, *, smoke: bool,
+) -> list[dict]:
+    started = perf_counter()
+    cuda = device.type == "cuda"
+    output = config.output_root
+    manifest = _smoke_manifest(source) if smoke else source
+    head_epochs = SMOKE_HEAD_EPOCHS if smoke else RESEARCH_HEAD_EPOCHS
+    result_rows, prediction_rows, backbone_stats = [], [], []
+    config.write_resolved(output)
+    manifest_path = manifest.write(output / "manifests")
+    pending_scores = output / "scores.csv.gz.tmp"
+    score_stream = (
+        nullcontext() if smoke else gzip.open(pending_scores, "wt", encoding="utf-8", newline="", compresslevel=1)
+    )
+
+    with score_stream as stream:
+        write_scores = prediction_rows.extend if smoke else _csv_score_writer(stream)
         for load in (load_supervised_vit, load_clip):
             backbone_started = perf_counter()
             if cuda:
@@ -389,17 +499,11 @@ def run_research_smoke(config: RunConfig, split_index: int) -> Path:
                 decoded_images += 1
                 return course.read_image(record)
 
-            backbone = load(config.checkpoints, config.device)
-            zero_shot = None
-            if load is load_clip:
-                zero_shot = CLIPZeroShot.from_split(
-                    backbone, course.hierarchy, manifest, model_name=config.checkpoints.clip_model,
-                    prompt_template=config.prompt_template,
-                )
+            backbone, zero_shot = _load_course_models(config, course, manifest, load)
             result_rows.extend(_run_learned_heads(
                 config, course.hierarchy, manifest, read_image, backbone, dataset=dataset,
-                head_epochs=SMOKE_HEAD_EPOCHS, conditions=conditions, zero_shot=zero_shot,
-                prediction_rows=prediction_rows,
+                head_epochs=head_epochs, conditions=conditions, zero_shot=zero_shot,
+                write_scores=write_scores, include_validation_scores=not smoke,
             ))
             if cuda:
                 torch.cuda.synchronize(device)
@@ -410,13 +514,16 @@ def run_research_smoke(config: RunConfig, split_index: int) -> Path:
                 "peak_cuda_allocated_bytes": torch.cuda.max_memory_allocated(device) if cuda else None,
                 "peak_cuda_reserved_bytes": torch.cuda.max_memory_reserved(device) if cuda else None,
             })
-            print(f"Completed {backbone.checkpoint} ({decoded_images} JPEG decodes)", flush=True)
+            print(f"{manifest.name} completed {backbone.checkpoint} ({decoded_images} JPEG decodes)", flush=True)
             del backbone, zero_shot
             if cuda:
                 torch.cuda.empty_cache()
 
     _write_csv(output / "results.csv", result_rows)
-    _write_csv(output / "predictions.csv", prediction_rows)
+    if smoke:
+        _write_csv(output / "predictions.csv", prediction_rows)
+    else:
+        pending_scores.replace(output / "scores.csv.gz")
     role_counts = Counter(row.role for row in manifest.rows)
     _write_json(output / "run_metadata.json", {
         "profile": config.profile,
@@ -425,6 +532,33 @@ def run_research_smoke(config: RunConfig, split_index: int) -> Path:
         "source_split_identity": source.identity,
         "dataset_revision": dataset,
         "manifest": str(manifest_path.relative_to(output)),
+        **hardware,
+        "feature_batch_size": config.feature_batch_size,
+        "head_batch_size": 256,
+        "head_epochs": head_epochs,
+        "head_seed": config.head_seed,
+        "fit_images": role_counts["fit"],
+        "known_val_images": role_counts["known_val"],
+        "eval_images": role_counts["eval"],
+        "result_rows": len(result_rows),
+        "prediction_rows": len(result_rows) * role_counts["eval"],
+        "validation_score_rows": 0 if smoke else len(result_rows) * role_counts["known_val"],
+        "conditions": [{"coverage": coverage, "mask_seed": seed} for coverage, seed in conditions],
+        "backbones": backbone_stats,
+        "runtime_seconds": perf_counter() - started,
+    })
+    return result_rows
+
+
+def _device_metadata(device: torch.device) -> dict:
+    cuda = device.type == "cuda"
+    driver = None
+    if cuda:
+        driver = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
+            text=True, timeout=10,
+        ).splitlines()[0].strip()
+    return {
         "device": str(device),
         "device_name": torch.cuda.get_device_name(device) if cuda else device.type,
         "driver": driver,
@@ -432,17 +566,271 @@ def run_research_smoke(config: RunConfig, split_index: int) -> Path:
         "torchvision_version": version("torchvision"),
         "open_clip_torch_version": version("open-clip-torch"),
         "cuda_runtime": torch.version.cuda if cuda else None,
+    }
+
+
+def run_research(config: RunConfig, *, smoke_split: int | None = None) -> Path:
+    """Run the configured holdouts, or a capped subclass smoke test."""
+    if config.data_root is None or config.checkpoints is None:
+        raise ValueError("Research requires a course release and checkpoints")
+    started = perf_counter()
+    device = require_device(config.device)
+    hardware = _device_metadata(device)
+    with open_course_data(config.data_root, include_test=False) as course:
+        splits = [manifest for manifest in build_course_splits(course, split_seed=config.split_seed)
+                  if manifest.profile == config.profile]
+        if smoke_split is not None:
+            source = splits[smoke_split]
+            output = config.output_root / "smoke" / source.name
+            seed = config.mask_seeds[0]
+            smoke_config = replace(config, output_root=output, mask_seeds=(seed,))
+            smoke_records = [row.image for row in _smoke_manifest(source).rows]
+            dataset = f"course-train:{course.image_revision(smoke_records)}"
+            _run_course_split(
+                smoke_config, course, source, dataset, ((1.0, None), (0.5, seed)), device,
+                hardware, smoke=True,
+            )
+            return output
+
+        output = config.output_root / config.profile
+        config.write_resolved(output)
+        conditions = ((1.0, None),) if config.profile == "research-parent" else _coverage_conditions(config)
+        dataset = f"course-train:{course.image_revision(course.train)}"
+        result_rows = []
+        for manifest in splits:
+            print(f"Running {manifest.name}", flush=True)
+            split_config = replace(config, output_root=output / manifest.name)
+            result_rows.extend(_run_course_split(
+                split_config, course, manifest, dataset, conditions, device, hardware, smoke=False,
+            ))
+
+    _write_csv(output / "results.csv", result_rows)
+    _write_json(output / "run_metadata.json", {
+        "profile": config.profile,
+        "split_identities": {manifest.name: manifest.identity for manifest in splits},
+        "dataset_revision": dataset,
+        **hardware,
         "feature_batch_size": config.feature_batch_size,
         "head_batch_size": 256,
-        "head_epochs": SMOKE_HEAD_EPOCHS,
+        "head_epochs": RESEARCH_HEAD_EPOCHS,
         "head_seed": config.head_seed,
-        "fit_images": role_counts["fit"],
-        "known_val_images": role_counts["known_val"],
-        "eval_images": role_counts["eval"],
-        "result_rows": len(result_rows),
-        "prediction_rows": len(prediction_rows),
+        "mask_seeds": list(dict.fromkeys(seed for _, seed in conditions if seed is not None)),
         "conditions": [{"coverage": coverage, "mask_seed": seed} for coverage, seed in conditions],
-        "backbones": backbone_stats,
+        "result_rows": len(result_rows),
+        "runtime_seconds": perf_counter() - started,
+    })
+    return output
+
+
+def run_competition_dev(config: RunConfig) -> Path:
+    """Fit and cross-check probability calibrators on labeled training folds."""
+    from src.competition_dev import ProxyOutput, composed_probability_rows, cpu_output, proxy_score_rows
+    from src.proxy_calibration import write_proxy_calibration
+
+    if config.data_root is None or config.checkpoints is None:
+        raise ValueError("Proxy calibration requires labeled training data and checkpoints")
+    started = perf_counter()
+    device = require_device(config.device)
+    hardware = _device_metadata(device)
+    output = config.output_root / "competition-dev"
+    config.write_resolved(output)
+    outputs = []
+    with open_course_data(config.data_root, include_test=False) as course:
+        folds = [manifest for manifest in build_course_splits(course, split_seed=config.split_seed)
+                 if manifest.profile == "competition-dev"]
+        scored_ids = {row.image.image_id for fold in folds for row in fold.rows if row.role == "eval"}
+        head_fit_ids = {
+            row.image.image_id for fold in folds for row in fold.rows if row.role in ("fit", "known_val")
+        }
+        if scored_ids & head_fit_ids:
+            raise ValueError("A proxy score image appears in a head fit or known-validation partition")
+        dataset = f"course-train:{course.image_revision(course.train)}"
+        parent_ids = course.hierarchy.known_superclass_ids
+        for fold in folds:
+            fold.write(output / "manifests")
+            rows = tuple(row for row in fold.rows if row.role == "eval")
+            fold_config = replace(config, output_root=output / fold.name)
+            print(f"Scoring {fold.name} ({len(rows)} proxy images)", flush=True)
+            for load in (load_supervised_vit, load_clip):
+                backbone, zero_shot = _load_course_models(config, course, fold, load)
+
+                def capture(kind, validation, evaluation):
+                    outputs.append(ProxyOutput(
+                        fold.split_index, fold.identity, backbone.checkpoint, kind, rows,
+                        cpu_output(validation), cpu_output(evaluation),
+                    ))
+
+                _run_learned_heads(
+                    fold_config, course.hierarchy, fold, course.read_image, backbone,
+                    dataset=dataset, head_epochs=RESEARCH_HEAD_EPOCHS,
+                    conditions=((1.0, None),), zero_shot=zero_shot, capture_outputs=capture,
+                )
+                print(f"{fold.name} completed {backbone.checkpoint}", flush=True)
+                del backbone, zero_shot
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+
+    raw_rows = [row for model in outputs for row in proxy_score_rows(model)]
+    parent_models, child_models = write_proxy_calibration(output, raw_rows, parent_ids)
+    _write_csv(output / "proxy_scores.csv", raw_rows)
+    with gzip.open(output / "composed_probabilities.csv.gz", "wt", encoding="utf-8", newline="") as stream:
+        write = _csv_score_writer(stream)
+        for model in outputs:
+            write(composed_probability_rows(model, parent_models, child_models))
+    _write_json(output / "run_metadata.json", {
+        "profile": config.profile,
+        "split_identities": {fold.name: fold.identity for fold in folds},
+        "dataset_revision": dataset,
+        **hardware,
+        "feature_batch_size": config.feature_batch_size,
+        "head_batch_size": 256,
+        "head_epochs": RESEARCH_HEAD_EPOCHS,
+        "head_seed": config.head_seed,
+        "coverage": 1.0,
+        "proxy_image_count": len(scored_ids),
+        "raw_score_rows": len(raw_rows),
+        "runtime_seconds": perf_counter() - started,
+    })
+    return output
+
+
+def run_competition(config: RunConfig) -> Path:
+    """Fit on the retained hierarchy and write internal full-view test predictions."""
+    from src.competition import example_inventory, load_pooled_calibrators, write_competition_outputs
+    from src.competition_selection import select_competition_setup
+
+    if config.data_root is None or config.checkpoints is None:
+        raise ValueError("Competition inference requires the course release and checkpoints")
+    started = perf_counter()
+    evidence = select_competition_setup(config.output_root)
+    choice = evidence["selected"]
+    calibrator_path = config.output_root / "competition-dev" / "calibrators.json"
+    parent_calibrator, child_calibrator = load_pooled_calibrators(calibrator_path, choice)
+    output = config.output_root / "competition"
+    kind, score, scope = choice["classifier"], choice["score"], choice["scope"]
+    config = replace(config, output_root=output, coverage=1.0, score=score, scope=scope)
+    device = require_device(config.device)
+    hardware = _device_metadata(device)
+
+    with open_course_data(config.data_root) as course:
+        if len(course.test) != COURSE_TEST_IMAGES:
+            raise ValueError(f"Expected {COURSE_TEST_IMAGES} test images, found {len(course.test)}")
+        dataset = f"course-train:{course.image_revision(course.train)}"
+        if any(evidence["inputs"][field] != value for field, value in (
+            ("dataset_revision", dataset), ("split_seed", config.split_seed), ("head_seed", config.head_seed),
+        )):
+            raise ValueError("The labeled release and seeds must match the model-selection evidence")
+        manifest = next(
+            manifest for manifest in build_course_splits(course, split_seed=config.split_seed)
+            if manifest.profile == "competition"
+        )
+        if (manifest.known_superclass_ids, manifest.known_subclass_ids) != (
+            tuple(range(NOVEL_SUPERCLASS_ID)), tuple(range(NOVEL_SUBCLASS_ID)),
+        ):
+            raise ValueError("Competition inference requires the complete 3-parent and 87-subclass hierarchy")
+        fit_records = [row.image for row in manifest.rows if row.role == "fit"]
+        validation_records = [row.image for row in manifest.rows if row.role == "known_val"]
+        test_records = [row.image for row in manifest.rows if row.role == "test"]
+        expected_ids = tuple(record.filename for record in course.test)
+        example = example_inventory(config.data_root / "example_test_predictions.csv", expected_ids)
+        config.write_resolved(output)
+        manifest_path = manifest.write(output / "manifests")
+        _write_json(output / "model_selection.json", evidence)
+        print(f"Selected {choice['backbone']} / {kind} / {score} / {scope}", flush=True)
+
+        load = load_clip if choice["backbone"].startswith("open_clip:") else load_supervised_vit
+        cuda = device.type == "cuda"
+        if cuda:
+            torch.cuda.reset_peak_memory_stats(device)
+        backbone = load(config.checkpoints, config.device)
+        if backbone.checkpoint != choice["backbone"]:
+            raise ValueError("The configured backbone must match the selected checkpoint")
+        extraction = partial(
+            extract_features, read_image=course.read_image, backbone=backbone,
+            cache_dir=output / "features", split_identity=manifest.identity, coverage=1.0,
+            batch_size=config.feature_batch_size,
+        )
+        if kind == "clip-zero-shot":
+            classifier = CLIPZeroShot.from_split(
+                backbone, course.hierarchy, manifest, model_name=config.checkpoints.clip_model,
+                prompt_template=config.prompt_template,
+            ).to(device)
+            input_dim = classifier.text_embeddings.shape[1]
+        else:
+            fit = extraction(fit_records, role="fit", dataset=dataset)
+            flat, hierarchical = fit_heads(
+                fit, course.hierarchy, manifest, head_seed=config.head_seed,
+                epochs=RESEARCH_HEAD_EPOCHS, device=config.device,
+            )
+            classifier = {"flat": flat, "hierarchical": hierarchical}[kind]
+            input_dim = fit.embeddings.shape[1]
+        classifier = _store_classifier_checkpoint(
+            output / "checkpoint.pt", classifier, kind, backbone, manifest, input_dim, config.device,
+        )
+        validation = extraction(validation_records, role="known_val", dataset=dataset).embeddings
+        with torch.inference_mode():
+            val_output = classifier(validation.to(device))
+            val_route = route_parent(val_output)
+            val_child = score_children(val_output, classifier_kind=kind, score=score)
+            parent_threshold = fit_threshold(val_route.parent_score)
+            child_threshold = fit_threshold(val_child.select(scope, val_route.parent_index))
+        if parent_threshold is None or child_threshold is None:
+            raise ValueError("Competition hard predictions require both known-validation thresholds")
+        _write_json(output / "thresholds.json", {
+            "parent": asdict(parent_threshold), "child": asdict(child_threshold),
+        })
+
+        print(f"Scoring {len(test_records):,} full-view test images", flush=True)
+        test_dataset = f"course-test:{course.image_revision(test_records)}"
+        test = extraction(test_records, role="test", dataset=test_dataset)
+        if not test.embeddings.isfinite().all() or any(part != "test" for part, _ in test.image_ids):
+            raise ValueError("Expected finite embeddings exclusively from test archive IDs")
+        with torch.inference_mode():
+            test_output = classifier(test.embeddings.to(device))
+            routing = route_parent(test_output)
+            children = score_children(test_output, classifier_kind=kind, score=score)
+            predictions = decode_predictions(
+                test_output.layout, routing, children.select(scope, routing.parent_index),
+                parent_threshold=parent_threshold, child_threshold=child_threshold,
+            )
+            probabilities = calibrated_probabilities(
+                test_output, parent_calibrator, child_calibrator, classifier_kind=kind, score=score, scope=scope,
+            )
+        write_competition_outputs(
+            output, tuple(name for _, name in test.image_ids), expected_ids, course.hierarchy,
+            predictions, probabilities,
+        )
+
+    _write_json(output / "run_metadata.json", {
+        "profile": config.profile,
+        "split_identity": manifest.identity,
+        "manifest": str(manifest_path.relative_to(output)),
+        "dataset_revision": dataset,
+        "test_revision": test_dataset,
+        **hardware,
+        "backbone": backbone.checkpoint,
+        "classifier": kind,
+        "score": score,
+        "scope": scope,
+        "coverage": 1.0,
+        "mask_seed": None,
+        "feature_batch_size": config.feature_batch_size,
+        "head_seed": config.head_seed,
+        "head_epochs": 0 if kind == "clip-zero-shot" else RESEARCH_HEAD_EPOCHS,
+        "fit_images": len(fit_records),
+        "known_val_images": len(validation_records),
+        "test_images": len(expected_ids),
+        "hard_decoder": "parent-first",
+        "probabilities_available": probabilities is not None,
+        "calibrators": {
+            "parent": asdict(parent_calibrator) if parent_calibrator is not None else None,
+            "child": asdict(child_calibrator) if child_calibrator is not None else None,
+        },
+        **example,
+        "evaluation_scope": "local_project",
+        "archive_metrics": None,
+        "peak_cuda_allocated_bytes": torch.cuda.max_memory_allocated(device) if cuda else None,
+        "peak_cuda_reserved_bytes": torch.cuda.max_memory_reserved(device) if cuda else None,
         "runtime_seconds": perf_counter() - started,
     })
     return output
@@ -450,20 +838,35 @@ def run_research_smoke(config: RunConfig, split_index: int) -> Path:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("audit-data", "mock", "research-child"))
+    parser.add_argument("command", choices=(
+        "audit-data", "mock", "research-child", "research-parent", "competition-dev", "competition",
+    ))
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--split", type=int, choices=range(3))
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--all-splits", action="store_true")
     args = parser.parse_args(argv)
-    if args.command == "research-child":
-        if not args.smoke or args.split is None:
-            parser.error("research-child requires --split and --smoke")
+    if args.command in ("research-child", "research-parent"):
+        if args.all_splits and (args.smoke or args.split is not None):
+            parser.error("--all-splits cannot be combined with --split or --smoke")
+        if args.command == "research-parent" and not args.all_splits:
+            parser.error("research-parent requires --all-splits")
+        if not args.all_splits and (not args.smoke or args.split is None):
+            parser.error("research-child requires --all-splits or both --split and --smoke")
         config = load_config(args.config, profile=args.command)
-        output = run_research_smoke(config, args.split)
-        print(f"Smoke results written to {output}")
+        output = run_research(config, smoke_split=args.split)
+        print(f"Research results written to {output}")
         return 0
-    if args.smoke or args.split is not None:
-        parser.error("--split and --smoke require research-child")
+    if args.all_splits or args.smoke or args.split is not None:
+        parser.error("--all-splits, --split, and --smoke require a research command")
+    if args.command == "competition-dev":
+        output = run_competition_dev(load_config(args.config, profile=args.command))
+        print(f"Proxy calibration results written to {output}")
+        return 0
+    if args.command == "competition":
+        output = run_competition(load_config(args.config, profile=args.command))
+        print(f"Local archive predictions written to {output}")
+        return 0
     config = load_config(args.config)
     if args.command == "audit-data":
         if config.data_root is None:
