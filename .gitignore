@@ -16,3 +16,10 @@ __pycache__/
 /results/mock/
 /results/course/manifests/
 /results/course/smoke/
+/results/course/research-child/
+/results/course/research-parent/
+/results/course/competition-dev/
+/results/course/competition/
+
+
+audit/logs/
