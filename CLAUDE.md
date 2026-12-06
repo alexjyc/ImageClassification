@@ -6,6 +6,7 @@ Columbia NNDL final project: **"More Evidence, More Confidently Wrong? Silent Fa
 - Goals, RQs, commitments: `intents.md`. Read it before changing anything about the experimental protocol.
 - Pipeline diagram: `architecture.html`
 - Ordered implementation checklist: `tasks.md`
+- Report figures, tables and captions from saved results: [README.md § Analysis](README.md#analysis)
 
 Tasks 1–13 are implemented and verified. The general Project Handout governs grading and submission. This project uses the released image data for its own research questions, with project metrics on labeled splits and two local archive CSVs. [Project Handout](<../Project Handout.pdf>) · [Evaluation criteria](intents.md)
 

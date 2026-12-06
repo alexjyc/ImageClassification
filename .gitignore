@@ -3,8 +3,9 @@
 dataset/
 datasets/
 
-# PDF files
+# PDF files (report figures are kept)
 *.pdf
+!/results/figures/*.pdf
 
 # Python environment and build artifacts
 .venv/

@@ -1,0 +1,32 @@
+\begin{tabular}{lllrrrrr}
+\toprule
+ & & & \multicolumn{2}{c}{Superclass acc. (\%)} & Subclass acc. (\%) & & \\
+\cmidrule(lr){4-5} \cmidrule(lr){6-6}
+Setup & Score & Scope & Known (A) & Novel sub. (B) & Known (A) & AUROC $\uparrow$ & SFR (\%) $\downarrow$ \\
+\midrule
+ViT flat & MSP & global & \textbf{100.0} & 99.9 & \textbf{96.0} & 0.848 & 62.8 \\
+ & MSP & within &  &  &  & 0.841 & 65.6 \\
+ & Energy & global &  &  &  & \textbf{0.911} & \textbf{36.3} \\
+ & Energy & within &  &  &  & 0.911 & 36.5 \\
+\midrule
+ViT hier. & MSP & global & 99.9 & 99.9 & 95.8 & 0.837 & 68.2 \\
+ & MSP & within &  &  &  & 0.843 & 68.7 \\
+ & Energy & global &  &  &  & 0.874 & 48.6 \\
+ & Energy & within &  &  &  & 0.874 & 48.6 \\
+\midrule
+CLIP flat & MSP & global & \textbf{100.0} & \textbf{100.0} & 71.4 & 0.620 & 95.2 \\
+ & MSP & within &  &  &  & 0.569 & 96.7 \\
+ & Energy & global &  &  &  & 0.645 & 86.3 \\
+ & Energy & within &  &  &  & 0.625 & 86.3 \\
+\midrule
+CLIP hier. & MSP & global & \textbf{100.0} & \textbf{100.0} & 76.5 & 0.626 & 95.7 \\
+ & MSP & within &  &  &  & 0.589 & 96.1 \\
+ & Energy & global &  &  &  & 0.642 & 89.2 \\
+ & Energy & within &  &  &  & 0.636 & 90.5 \\
+\midrule
+CLIP zero-shot & MSP & global & \textbf{100.0} & \textbf{100.0} & 69.1 & 0.672 & 91.0 \\
+ & MSP & within &  &  &  & 0.669 & 92.4 \\
+ & Energy & global &  &  &  & 0.772 & 70.1 \\
+ & Energy & within &  &  &  & 0.772 & 70.1 \\
+\bottomrule
+\end{tabular}
