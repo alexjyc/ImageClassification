@@ -1,0 +1,18 @@
+\begin{tabular}{llrrrrrr}
+\toprule
+ & & \multicolumn{3}{c}{SFR (\%) $\downarrow$} & \multicolumn{3}{c}{AUROC $\uparrow$} \\
+\cmidrule(lr){3-5} \cmidrule(lr){6-8}
+Setup & Score & $\rho=0.25$ & $\rho=0.5$ & $\rho=1.0$ & $\rho=0.25$ & $\rho=0.5$ & $\rho=1.0$ \\
+\midrule
+ViT flat & MSP & 92.6 & 84.5 & 62.8 & 0.591 & 0.740 & 0.848 \\
+ & Energy & 91.6 & 79.8 & 36.3 & 0.590 & 0.777 & 0.911 \\
+ViT hier. & MSP & 93.8 & 86.8 & 68.2 & 0.569 & 0.709 & 0.837 \\
+ & Energy & 92.9 & 87.8 & 48.6 & 0.529 & 0.701 & 0.874 \\
+CLIP flat & MSP & 95.5 & 96.1 & 95.2 & 0.481 & 0.494 & 0.620 \\
+ & Energy & 93.9 & 94.1 & 86.3 & 0.494 & 0.526 & 0.645 \\
+CLIP hier. & MSP & 95.9 & 96.4 & 95.7 & 0.477 & 0.487 & 0.626 \\
+ & Energy & 95.1 & 95.6 & 89.2 & 0.480 & 0.511 & 0.642 \\
+CLIP zero-shot & MSP & 95.0 & 94.1 & 91.0 & 0.471 & 0.597 & 0.672 \\
+ & Energy & 94.9 & 89.2 & 70.1 & 0.489 & 0.646 & 0.772 \\
+\bottomrule
+\end{tabular}
